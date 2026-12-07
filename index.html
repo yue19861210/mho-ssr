@@ -121,6 +121,12 @@
   .ch{width:68px;text-align:center}
   .ch .ph{width:68px;height:60px;border-radius:8px;overflow:hidden;background:#0b1016}
   .ch .ph img{width:100%;height:100%;object-fit:cover}
+  /* ★ 2026-12-07 锥数标记 */
+  .ch{position:relative}
+  .ch .cone{position:absolute;bottom:2px;right:2px;font-size:9px;
+    font-weight:900;color:#0e1319;background:#f0b429;border-radius:4px;
+    padding:0 4px;line-height:13px;z-index:3;
+    box-shadow:0 0 0 1.5px #18202a}
   .ch .nm{font-size:10.5px;font-weight:700;margin-top:3px;line-height:1.2;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ribbon{position:absolute;top:0;right:0;background:#c4463f;color:#fff;font-size:9.5px;
@@ -615,7 +621,10 @@ function render(){
     var liveN = a.chars.filter(function(c){ return !c.sold; }).length;
     var inner = a.chars.map(function(c){
       var img = c.avatar ? '<img src="'+esc(c.avatar)+'">' : '';
-      return '<div class="ch"><div class="ph">'+img+'</div>' +
+      // ★ 2026-12-07 显示锥数
+      var coneB = c.cone
+        ? '<span class="cone">'+c.cone+'锥</span>' : '';
+      return '<div class="ch"><div class="ph">'+img+coneB+'</div>' +
              '<div class="nm">'+esc(c.name)+'</div></div>';
     }).join('');
     return '<div class="acct'+(allSold?' sold':'')+'" data-acc="'+esc(a.account)+'">'+
