@@ -229,7 +229,7 @@
     <span id="htitle">MHO <b>SSR</b> 자선 自选</span>
     <button class="backbtn" id="backbtn" onclick="exitGame()">← 게임목록 游戏列表</button>
   </h1>
-  <div class="sub" id="hsub">몬스터헌터 아웃랜더스 · 脚本自动上传</div>
+  <div class="sub" id="hsub">몬스터헌터 아웃랜더스</div>
   <div class="stats">
     <span><b id="s-acc">0</b>계정 账号</span>
     <span><b id="s-ssr">0</b>SSR</span>
@@ -401,7 +401,7 @@ function buildGameBar(){
     view.style.display = '';
     if (back) back.style.display = 'none';
     if (hsub && gs.length === 1) {
-      hsub.textContent = gs[0].name + ' · 脚本自动上传';
+      hsub.textContent = gs[0].name;
     }
     return;
   }
@@ -451,8 +451,8 @@ function buildGameBar(){
   gs.forEach(function(g){ if (g.id === curGame) gnow = g; });
   if (hsub) {
     hsub.textContent = gnow
-      ? gnow.name + ' · 脚本自动上传'
-      : '脚本自动上传';
+      ? gnow.name
+      : '';
   }
 }
 
