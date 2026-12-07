@@ -531,12 +531,20 @@ function render(){
     if (picked.size) {
       var ok = true;
       picked.forEach(function(needQty, pname){
-        // 账号里该角色的总张数（兼容 count 字段，没有就当 1 张）
-        var have = 0;
+        // ★ 2026-12-07：按锥数筛选
+        //   点 1 次 → 只要拥有
+        //   点 2 次 → 锥数 ≥1（重复过）
+        //   点 N 次 → 锥数 ≥ N-1
+        var found = false;
+        var cone = 0;
         (a.chars||[]).forEach(function(c){
-          if (c.name === pname) have += (c.count || 1);
+          if (c.name === pname) {
+            found = true;
+            cone = c.cone || 0;
+          }
         });
-        if (have < needQty) ok = false;     // 至少 N 张
+        if (!found) { ok = false; return; }        // 没有这个角色
+        if (needQty >= 2 && cone < (needQty - 1)) ok = false;  // 锥数不够
       });
       if (!ok) return false;
     }
