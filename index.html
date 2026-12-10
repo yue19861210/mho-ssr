@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>몬스터헌터 아웃랜더스 · SSR 자선 自选</title>
+<title>소녀전선2 · SSR 자선</title>
 <style>
   :root{--bg:#0e1319;--card:#18202a;--line:#27313d;--txt:#e6ecf3;--muted:#8595a6;--gold:#f0b429}
   *{box-sizing:border-box}
@@ -226,15 +226,13 @@
 <body>
 <header><div class="wrap">
   <h1 style="display:flex;align-items:center;gap:10px">
-    <span id="htitle">MHO <b>SSR</b> 자선 自选</span>
+    <span id="htitle">소녀전선2 <b>SSR</b> 자선</span>
     <button class="backbtn" id="backbtn" onclick="exitGame()">← 게임목록 游戏列表</button>
   </h1>
-  <div class="sub" id="hsub">몬스터헌터 아웃랜더스</div>
+  <div class="sub" id="hsub">소녀전선2</div>
   <div class="stats">
     <span><b id="s-acc">0</b>계정 账号</span>
     <span><b id="s-ssr">0</b>SSR</span>
-    <span><b id="s-sold">0</b>판매완료 已售</span>
-    <span><b id="s-mach">0</b>대 기기 台机器</span>
     <span><b id="s-time">—</b>업데이트</span>
   </div>
 </div></header>
@@ -586,7 +584,8 @@ function render(){
   });
   document.getElementById('s-acc').textContent = _visAcc.length;
   document.getElementById('s-ssr').textContent = live;
-  document.getElementById('s-sold').textContent = sold;
+  var _soldEl = document.getElementById('s-sold');
+  if (_soldEl) _soldEl.textContent = sold;
   document.getElementById('s-time').textContent = (DATA.updated||'—').slice(5,16);
 
   // 匹配数量提示（用户要的"点角色后弹出拥有几个"）
