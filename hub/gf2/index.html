@@ -20,7 +20,7 @@
   <section class="intro">
     <p class="eyebrow">GIRLS' FRONTLINE 2</p>
     <h2>指挥官，欢迎回来。</h2>
-    <p>按稀有角色筛选库存。重复点击同一角色可提高要求，例如角色有 3 锥时点击 4 次即可筛选该要求。</p>
+    <p>点选角色立即筛选库存并弹出匹配账号。重复点击同一角色可提高要求，例如角色有 3 锥时点击 4 次即可筛选该要求。</p>
   </section>
   <section class="panel" aria-label="筛选条件">
     <div class="filter-line">
@@ -40,7 +40,17 @@
     <nav class="pager" id="pager" aria-label="分页" hidden></nav>
   </section>
 </main>
-<footer class="wrap foot">少女前线2 · 账号自选 · 数据为公开库存</footer></div>
+<footer class="wrap foot">少女前线2 · 账号自选 · 数据为公开库存</footer>
+<div class="modal" id="rolePopup" hidden role="dialog" aria-modal="true" aria-labelledby="rolePopupTitle">
+  <div class="modal-panel">
+    <div class="modal-top">
+      <b id="rolePopupTitle">角色筛选结果</b>
+      <button type="button" id="rolePopupClose" aria-label="关闭角色筛选弹窗">×</button>
+    </div>
+    <p class="popup-note" id="rolePopupNote"></p>
+    <div class="popup-list" id="rolePopupBody"></div>
+  </div>
+</div>
 <div class="toast" id="toast" hidden role="status"></div>
 <script src="data.js" defer></script>
 <script src="assets/gf2.js" defer></script>

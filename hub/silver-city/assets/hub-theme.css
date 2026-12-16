@@ -13,4 +13,7 @@ body > .page { position: relative; z-index: 0; }
   --chip-bg: rgba(255,255,255,.07); --primary: #d5c5ff; --accent: #d7b8ff;
 }
 .search-panel, .demo-banner, .account-card { backdrop-filter: blur(9px); }
+.filter-popup-panel { background: rgba(18,23,38,.98); }
+.filter-popup-panel .popup-account { background: rgba(9,13,25,.72); }
+.filter-popup-panel .popup-role-chip { background: rgba(20,26,43,.92); }
 .hero-cover { background: #171d31; }

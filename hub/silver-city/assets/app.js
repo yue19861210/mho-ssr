@@ -7,23 +7,33 @@
   const regions = catalog.filter(item => item.category === "区服");
   const roles = catalog.filter(item => item.category !== "区服");
   const roleByCode = new Map(roles.map(item => [item.code, item]));
+  // 白银之城当前仅开放亚服。旧数据里的“亚洲”统一显示为“亚服”。
+  const ONLY_DISTRICT = "亚服";
+  const normalizedDistrict = value => {
+    const text = String(value || "").trim();
+    return text === "亚洲" || text === "亚服" || text === "亞服" ? ONLY_DISTRICT : text;
+  };
+  // 原始目录里的武器多数只带“……之谜”名称，图片上有“专武”角标；部分文本字段标了“限定专武”。
+  const isWeapon = item => /之谜|专武|武器/.test(String((item && item.name) || "") + " " + String((item && item.level) || ""));
+  const kindLabel = item => isWeapon(item) ? "武器" : "角色";
 
   function normalizeAccounts(list) {
-    return (Array.isArray(list) ? list : []).map((item, index) => {
-      const code = String(item && item.code != null ? item.code : "未编号-" + (index + 1));
-      const entries = item && Array.isArray(item.role_images) ? item.role_images : [];
-      const mapped = entries.map(entry => {
-        const known = roleByCode.get(String(entry.code || ""));
-        return {
-          code: String(entry.code || ""),
-          name: String(entry.name || (known ? known.name : "未命名条目")),
-          img: String(entry.img || (known ? known.img : "assets/placeholder.svg")),
-          level: String(entry.level || (known ? known.level : "")),
-          element: String(entry.element || "")
-        };
+    return (Array.isArray(list) ? list : []).filter(item => normalizedDistrict(item && item.district) === ONLY_DISTRICT)
+      .map((item, index) => {
+        const code = String(item && item.code != null ? item.code : "未编号-" + (index + 1));
+        const entries = item && Array.isArray(item.role_images) ? item.role_images : [];
+        const mapped = entries.map(entry => {
+          const known = roleByCode.get(String(entry.code || ""));
+          return {
+            code: String(entry.code || ""),
+            name: String(entry.name || (known ? known.name : "未命名条目")),
+            img: String(entry.img || (known ? known.img : "assets/placeholder.svg")),
+            level: String(entry.level || (known ? known.level : "")),
+            element: String(entry.element || "")
+          };
+        });
+        return Object.assign({}, item, { code, district: ONLY_DISTRICT, role_images: mapped, expanded: false });
       });
-      return Object.assign({}, item, { code, role_images: mapped, expanded: false });
-    });
   }
 
   let accounts = normalizeAccounts(raw.accounts);
@@ -45,16 +55,19 @@
     operator: "=",
     dedupe: false,
     regionMode: "single",
-    selectedDistricts: [],
+    selectedDistricts: [ONLY_DISTRICT],
     selectedRoles: [],
     roleOrder: [],
+    catalogKind: "all",
     page: 1,
     limit: 10,
     searched: false,
     matched: [],
     applied: null,
     theme: "default",
-    toastTimer: null
+    toastTimer: null,
+    popupCode: null,
+    popupReturnFocus: null
   };
 
   const $ = id => document.getElementById(id);
@@ -112,52 +125,42 @@
   }
 
   function buildRegions() {
-    $("regionButtons").innerHTML = regions.map(region => {
-      const selected = state.selectedDistricts.includes(region.name);
-      return '<button type="button" class="region-btn' + (selected ? " on" : "") +
-        '" data-region="' + esc(region.name) + '" aria-pressed="' + selected + '">' +
-        esc(region.name) + "</button>";
-    }).join("") || '<span class="hint">暂无区服资料</span>';
-    document.querySelectorAll("[data-region-mode]").forEach(button => {
-      const active = button.dataset.regionMode === state.regionMode;
-      button.classList.toggle("on", active);
-      button.setAttribute("aria-pressed", String(active));
-    });
+    $("regionButtons").innerHTML = `<button type="button" class="region-btn on" data-region="${ONLY_DISTRICT}" aria-pressed="true">${ONLY_DISTRICT}</button>`;
   }
 
   function toggleRegion(name) {
-    if (state.regionMode === "single") {
-      state.selectedDistricts = state.selectedDistricts[0] === name ? [] : [name];
-    } else {
-      const index = state.selectedDistricts.indexOf(name);
-      if (index >= 0) state.selectedDistricts.splice(index, 1);
-      else state.selectedDistricts.push(name);
-    }
+    if (normalizedDistrict(name) !== ONLY_DISTRICT) return;
+    state.selectedDistricts = [ONLY_DISTRICT];
     buildRegions();
   }
 
   function setRegionMode(mode) {
-    if (mode !== "single" && mode !== "multiple") return;
-    state.regionMode = mode;
-    if (mode === "single" && state.selectedDistricts.length > 1) {
-      state.selectedDistricts = [state.selectedDistricts[0]];
-    }
+    state.regionMode = "single";
+    state.selectedDistricts = [ONLY_DISTRICT];
     buildRegions();
   }
 
   function buildRoles() {
-    $("roleGrid").innerHTML = roles.map(role => {
+    const visible = roles.filter(role => state.catalogKind === "all" || kindLabel(role) === state.catalogKind);
+    $("roleGrid").innerHTML = visible.map(role => {
       const count = state.selectedRoles.filter(code => code === role.code).length;
-      const title = role.name + (role.level ? "（" + role.level + "）" : "") +
-        "；已要求 " + count + " 个，点击可继续累加";
+      const kind = kindLabel(role);
+      const title = role.name + "（" + kind + (role.level ? " · " + role.level : "") +
+        "）；已要求 " + count + " 个，点选可累加并查看匹配账号";
       return '<button type="button" class="role-tile' + (count ? " on" : "") + '" data-role="' + esc(role.code) +
-        '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' +
+        '" title="' + esc(title) + '" aria-label="' + esc(title) + '" aria-pressed="' + (count > 0) + '">' +
+        '<span class="role-kind">' + esc(kind) + "</span>" +
         (count ? '<span class="role-picked">×' + count + "</span>" : "") +
         '<img src="' + esc(safeAssetUrl(role.img)) + '" alt="' + esc(role.name) + '" loading="lazy">' +
         '<span class="role-name">' + esc(role.name) + "</span>" +
-        '<span class="role-note">' + esc(role.level || "角色") + "</span></button>";
-    }).join("") || '<p class="hint">暂无角色资料</p>';
+        '<span class="role-note">' + esc(role.level || kind) + "</span></button>";
+    }).join("") || '<p class="hint">当前分类暂无条目</p>';
     $("roleGrid").querySelectorAll("img").forEach(img => img.addEventListener("error", imageError));
+    document.querySelectorAll("[data-kind]").forEach(button => {
+      const active = button.dataset.kind === state.catalogKind;
+      button.classList.toggle("on", active);
+      button.setAttribute("aria-selected", String(active));
+    });
   }
 
   function buildSelected() {
@@ -174,12 +177,22 @@
     $("selectedActions").hidden = groups.length === 0;
   }
 
-  function toggleRole(code) {
+  function toggleRole(code, showResults = true) {
     if (!roleByCode.has(code)) return;
     state.selectedRoles.push(code);
     if (!state.roleOrder.includes(code)) state.roleOrder.push(code);
     buildRoles();
     buildSelected();
+    if (showResults) {
+      state.code = $("codeInput").value;
+      state.number = $("roleNumber").value;
+      state.searched = true;
+      state.page = 1;
+      state.applied = snapshotQuery();
+      state.matched = accounts.filter(account => matches(account, state.applied));
+      renderResults();
+      openFilterPopup(code);
+    }
   }
 
   function removeRole(code) {
@@ -198,13 +211,82 @@
     buildSelected();
   }
 
+  function normalizedQuery(query) {
+    if (!query) return null;
+    return {
+      code: typeof query.code === "string" ? query.code : "",
+      number: typeof query.number === "string" ? query.number : "",
+      operator: query.operator === ">=" ? ">=" : "=",
+      dedupe: Boolean(query.dedupe),
+      selectedDistricts: [ONLY_DISTRICT],
+      selectedRoles: Array.isArray(query.selectedRoles) ? query.selectedRoles.filter(code => roleByCode.has(code)) : [],
+      roleOrder: Array.isArray(query.roleOrder) ? query.roleOrder.slice() : []
+    };
+  }
+
+  function renderPopupResults() {
+    const popup = $("filterPopup");
+    if (popup.hidden || !state.applied) return;
+    const role = roleByCode.get(state.popupCode);
+    const list = state.matched;
+    const groups = selectedRoleGroups(state.applied.selectedRoles, state.applied.roleOrder);
+    $("popupNote").textContent = groups.length
+      ? "筛选条件：" + groups.map(group => group.name + " ×" + group.count).join(" + ") + "；当前匹配 " + list.length + " 个账号"
+      : "当前匹配 " + list.length + " 个亚服账号";
+    if (!list.length) {
+      $("filterPopupResults").innerHTML = '<div class="popup-empty">暂无符合条件的亚服账号。<br>可以再点一次累加要求，或移除条目后重新筛选。</div>';
+      return;
+    }
+    $("filterPopupResults").innerHTML = list.map(account => {
+      const owned = account.role_images.filter(entry => entry.code === state.popupCode).length;
+      const matched = (state.applied.selectedRoles || []).filter(code => code === state.popupCode).length;
+      return '<article class="popup-account"><div class="popup-account-head"><strong>编号：' + esc(account.code) + '</strong>' +
+        '<span>' + esc(ONLY_DISTRICT) + ' · 角色/武器数量 ' + accountRoleCount(account, Boolean(state.applied.dedupe)) + '</span></div>' +
+        '<div class="popup-account-sub">' + (role ? esc(role.name) + "（" + esc(kindLabel(role)) + "）" : "所选条目") +
+        "：拥有 " + owned + " 个" + (matched > 1 ? "，当前要求 " + matched + " 个" : "") + "</div>" +
+        '<div class="popup-account-roles">' + account.role_images.map(entry =>
+          '<span class="popup-role-chip' + ((state.applied.selectedRoles || []).filter(code => code === entry.code).length ? " matched" : "") +
+          '"><img src="' + esc(safeAssetUrl(entry.img)) + '" alt="' + esc(entry.name) + '" loading="lazy"><span>' + esc(entry.name) + "</span></span>"
+        ).join("") + "</div></article>";
+    }).join("");
+    $("filterPopupResults").querySelectorAll("img").forEach(img => img.addEventListener("error", imageError));
+  }
+
+  function openFilterPopup(code) {
+    const role = roleByCode.get(code);
+    if (!role) return;
+    const popup = $("filterPopup");
+    if (popup.hidden) state.popupReturnFocus = document.activeElement;
+    state.popupCode = code;
+    $("popupTitle").textContent = role.name;
+    $("popupKind").textContent = kindLabel(role) + "筛选";
+    $("popupImage").src = safeAssetUrl(role.img);
+    $("popupImage").alt = role.name;
+    popup.hidden = false;
+    renderPopupResults();
+    document.body.style.overflow = "hidden";
+    $("filterPopupClose").focus();
+  }
+
+  function closeFilterPopup() {
+    const popup = $("filterPopup");
+    if (popup.hidden) return;
+    popup.hidden = true;
+    state.popupCode = null;
+    document.body.style.overflow = "";
+    const focusTarget = state.popupReturnFocus;
+    state.popupReturnFocus = null;
+    if (focusTarget && focusTarget.isConnected && typeof focusTarget.focus === "function") focusTarget.focus();
+  }
+
   function resetFilters() {
     state.code = "";
     state.number = "";
     state.operator = "=";
     state.dedupe = false;
     state.regionMode = "single";
-    state.selectedDistricts = [];
+    state.selectedDistricts = [ONLY_DISTRICT];
+    state.catalogKind = "all";
     clearRoles();
     $("codeInput").value = "";
     $("roleNumber").value = "";
@@ -231,8 +313,9 @@
 
   function matches(account, query) {
     const active = query || state;
+    if (normalizedDistrict(account.district) !== ONLY_DISTRICT) return false;
     if (active.code && !account.code.toLowerCase().includes(active.code.trim().toLowerCase())) return false;
-    if (active.selectedDistricts.length && !active.selectedDistricts.includes(String(account.district || ""))) return false;
+    if (active.selectedDistricts.length && !active.selectedDistricts.includes(ONLY_DISTRICT)) return false;
     const need = normalizeNumber(active.number);
     if (need !== null) {
       const count = accountRoleCount(account, active.dedupe);
@@ -256,7 +339,7 @@
       number: state.number,
       operator: state.operator,
       dedupe: state.dedupe,
-      selectedDistricts: state.selectedDistricts.slice(),
+      selectedDistricts: [ONLY_DISTRICT],
       selectedRoles: state.selectedRoles.slice(),
       roleOrder: state.roleOrder.slice()
     };
@@ -299,6 +382,7 @@
     state.matched = accounts.filter(account => matches(account, state.applied));
     renderResults();
     saveState();
+    if (state.popupCode) renderPopupResults();
     const results = $("results");
     if (results && results.scrollIntoView) results.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -379,6 +463,7 @@
       options.map(option => '<option value="' + option[0] + '"' + (option[0] === state.limit ? " selected" : "") + ">" + option[1] + "</option>").join("") +
       "</select>";
     pageBox.hidden = false;
+    if (state.popupCode) renderPopupResults();
   }
 
   // 收起时只显示前两行。按实际布局的行位置隐藏，不做固定高度裁切。
@@ -450,6 +535,7 @@
     renderPagination(state.matched.length);
     applyCollapsedRows();
     scheduleCollapsedRows();
+    if (state.popupCode) renderPopupResults();
   }
 
   function toggleExpand(code) {
@@ -541,9 +627,9 @@
     try {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
         code: state.code, number: state.number, operator: state.operator, dedupe: state.dedupe,
-        regionMode: state.regionMode, selectedDistricts: state.selectedDistricts, selectedRoles: state.selectedRoles,
-        roleOrder: state.roleOrder, page: state.page, limit: state.limit, searched: state.searched,
-        applied: state.applied
+        regionMode: "single", selectedDistricts: [ONLY_DISTRICT], selectedRoles: state.selectedRoles,
+        roleOrder: state.roleOrder, catalogKind: state.catalogKind, page: state.page, limit: state.limit,
+        searched: state.searched, applied: state.applied
       }));
     } catch (error) {}
   }
@@ -556,8 +642,9 @@
       state.number = typeof saved.number === "string" ? saved.number : "";
       state.operator = saved.operator === ">=" ? ">=" : "=";
       state.dedupe = Boolean(saved.dedupe);
-      state.regionMode = saved.regionMode === "multiple" ? "multiple" : "single";
-      state.selectedDistricts = Array.isArray(saved.selectedDistricts) ? saved.selectedDistricts.filter(name => regions.some(region => region.name === name)) : [];
+      state.regionMode = "single";
+      state.selectedDistricts = [ONLY_DISTRICT];
+      state.catalogKind = ["all", "角色", "武器"].includes(saved.catalogKind) ? saved.catalogKind : "all";
       state.selectedRoles = Array.isArray(saved.selectedRoles) ? saved.selectedRoles.filter(code => roleByCode.has(code)) : [];
       const selectedUnique = state.selectedRoles.filter((code, index, array) => array.indexOf(code) === index);
       const savedOrder = Array.isArray(saved.roleOrder) ? saved.roleOrder : [];
@@ -566,7 +653,7 @@
       state.page = Number.isInteger(saved.page) && saved.page > 0 ? saved.page : 1;
       state.limit = [0, 10, 20, 50].includes(saved.limit) ? saved.limit : 10;
       state.searched = Boolean(saved.searched);
-      state.applied = saved.applied && typeof saved.applied === "object" ? saved.applied : null;
+      state.applied = normalizedQuery(saved.applied);
       return true;
     } catch (error) {
       return false;
@@ -620,32 +707,59 @@
       if (!event.target.closest(".theme-wrap")) $("themeMenu").hidden = true;
     });
     $("topBtn").addEventListener("click", () => $("searchPanel").scrollIntoView({ behavior: "smooth", block: "start" }));
-    $("regionButtons").addEventListener("click", event => {
+    if ($("regionButtons")) $("regionButtons").addEventListener("click", event => {
       const button = event.target.closest("[data-region]");
       if (button) { toggleRegion(button.dataset.region); saveState(); }
     });
-    $("clearRegions").addEventListener("click", () => { state.selectedDistricts = []; buildRegions(); saveState(); });
+    if ($("clearRegions")) $("clearRegions").addEventListener("click", () => { state.selectedDistricts = [ONLY_DISTRICT]; buildRegions(); saveState(); });
     document.querySelectorAll("[data-region-mode]").forEach(button =>
       button.addEventListener("click", () => { setRegionMode(button.dataset.regionMode); saveState(); })
     );
-    document.querySelectorAll("[data-operator]").forEach(button =>
-      button.addEventListener("click", () => { state.operator = button.dataset.operator; setEmptySelects(state.operator); saveState(); })
-    );
     $("roleGrid").addEventListener("click", event => {
       const button = event.target.closest("[data-role]");
-      if (button) { toggleRole(button.dataset.role); saveState(); }
+      if (!button) return;
+      toggleRole(button.dataset.role, true);
+      saveState();
+    });
+    $("catalogTabs").addEventListener("click", event => {
+      const button = event.target.closest("[data-kind]");
+      if (!button) return;
+      state.catalogKind = button.dataset.kind;
+      buildRoles();
+      saveState();
     });
     $("selectedList").addEventListener("click", event => {
       const remove = event.target.closest("[data-remove]");
-      if (remove) { removeRole(remove.dataset.remove); saveState(); return; }
+      if (remove) {
+        removeRole(remove.dataset.remove);
+        if (state.searched) {
+          state.applied = snapshotQuery();
+          state.matched = accounts.filter(account => matches(account, state.applied));
+          state.page = 1;
+          renderResults();
+          if (state.popupCode) renderPopupResults();
+        }
+        saveState();
+        return;
+      }
       const image = event.target.closest(".mini-img");
       if (image) {
         const role = roleByCode.get(image.dataset.preview);
         if (role) showPreview({ img: role.img, name: role.name, meta: role.level });
       }
     });
-    $("clearAll").addEventListener("click", () => { resetFilters(); state.searched = true; state.applied = snapshotQuery(); state.matched = accounts.filter(account => matches(account, state.applied)); state.page = 1; renderResults(); saveState(); toast("已清空全部筛选条件，显示全部账号"); });
-    $("resetButton").addEventListener("click", () => { resetFilters(); state.searched = true; state.applied = snapshotQuery(); state.matched = accounts.filter(account => matches(account, state.applied)); state.page = 1; renderResults(); saveState(); toast("已重置筛选条件，显示全部账号"); });
+    $("clearAll").addEventListener("click", () => {
+      closeFilterPopup();
+      resetFilters();
+      state.searched = true;
+      state.applied = snapshotQuery();
+      state.matched = accounts.filter(account => matches(account, state.applied));
+      state.page = 1;
+      renderResults();
+      saveState();
+      toast("已清空全部筛选条件，显示全部亚服账号");
+    });
+    $("resetButton").addEventListener("click", () => { closeFilterPopup(); resetFilters(); state.searched = true; state.applied = snapshotQuery(); state.matched = accounts.filter(account => matches(account, state.applied)); state.page = 1; renderResults(); saveState(); toast("已重置筛选条件，显示全部亚服账号"); });
     $("searchButton").addEventListener("click", startSearch);
     $("searchSelected").addEventListener("click", startSearch);
     $("codeInput").addEventListener("keydown", event => { if (event.key === "Enter") startSearch(); });
@@ -653,6 +767,18 @@
     $("roleNumber").addEventListener("keydown", event => { if (event.key === "Enter") startSearch(); });
     $("roleNumber").addEventListener("input", saveState);
     $("dedupeInput").addEventListener("change", () => { state.dedupe = $("dedupeInput").checked; saveState(); });
+    document.querySelectorAll("[data-operator]").forEach(button => button.addEventListener("click", () => {
+      state.operator = button.dataset.operator;
+      setEmptySelects(state.operator);
+      if (state.searched) {
+        state.applied = snapshotQuery();
+        state.matched = accounts.filter(account => matches(account, state.applied));
+        state.page = 1;
+        renderResults();
+        if (state.popupCode) renderPopupResults();
+      }
+      saveState();
+    }));
 
     $("resultsBody").addEventListener("click", event => {
       const copy = event.target.closest("[data-copy]");
@@ -683,8 +809,14 @@
     $("previewClose").addEventListener("click", closePreview);
     $("preview").addEventListener("click", event => { if (event.target === $("preview")) closePreview(); });
     $("previewImage").addEventListener("error", imageError);
+    $("filterPopupClose").addEventListener("click", closeFilterPopup);
+    $("filterPopup").addEventListener("click", event => { if (event.target === $("filterPopup")) closeFilterPopup(); });
+    $("filterPopup").addEventListener("error", event => {
+      if (event.target && event.target.tagName === "IMG") imageError(event);
+    }, true);
     document.addEventListener("keydown", event => {
       if (event.key === "Escape" && !$("preview").hidden) closePreview();
+      if (event.key === "Escape" && !$("filterPopup").hidden) closeFilterPopup();
       if (event.key === "Escape") $("themeMenu").hidden = true;
     });
   }
@@ -710,16 +842,8 @@
       state.applied = snapshotQuery();
       state.matched = accounts.filter(account => matches(account, state.applied));
     } else if (state.searched) {
-      const applied = state.applied || snapshotQuery();
-      state.applied = {
-        code: typeof applied.code === "string" ? applied.code : "",
-        number: typeof applied.number === "string" ? applied.number : "",
-        operator: applied.operator === ">=" ? ">=" : "=",
-        dedupe: Boolean(applied.dedupe),
-        selectedDistricts: Array.isArray(applied.selectedDistricts) ? applied.selectedDistricts.slice() : [],
-        selectedRoles: Array.isArray(applied.selectedRoles) ? applied.selectedRoles.filter(code => roleByCode.has(code)) : [],
-        roleOrder: Array.isArray(applied.roleOrder) ? applied.roleOrder.slice() : []
-      };
+      const applied = normalizedQuery(state.applied || snapshotQuery());
+      state.applied = applied;
       state.matched = accounts.filter(account => matches(account, state.applied));
     }
     renderResults();

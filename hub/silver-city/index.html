@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#667eea">
-  <meta name="description" content="白银之城账号自选工具：按区服和角色筛选、查看角色列表、复制账号编号。">
+  <meta name="description" content="白银之城亚服账号自选工具：按角色、武器和数量筛选，点选条目弹出匹配账号，复制账号编号。">
   <title>白银之城 · 账号自选</title>
   <link rel="icon" href="assets/cover.jpg">
   <link rel="stylesheet" href="assets/style.css"><link rel="stylesheet" href="assets/hub-theme.css">
@@ -17,7 +17,7 @@
           <img src="assets/cover.jpg" alt="白银之城" class="hero-cover" width="92" height="92">
           <div>
             <h1>白银之城</h1>
-            <p class="hero-sub">账号自选 · 找角色 · 看库存</p>
+            <p class="hero-sub">亚服账号自选 · 点选角色或武器筛选 · 查看库存</p>
           </div>
           <div class="hero-stat" aria-label="数据概况">
             <strong id="totalNumber">0</strong>
@@ -64,29 +64,28 @@
           </div>
         </div>
 
-        <div class="search-row">
+        <div class="search-row" hidden>
           <div class="field">
-            <div class="field-label" id="regionLabel">请选择区服
-              <span class="operator" role="group" aria-label="区服选择方式">
-                <button type="button" class="mode-btn on" data-region-mode="single" aria-pressed="true">单选</button>
-                <button type="button" class="mode-btn" data-region-mode="multiple" aria-pressed="false">多选</button>
-              </span>
-            </div>
-            <button class="text-btn" type="button" id="clearRegions">清空区服</button>
+            <div class="field-label" id="regionLabel">当前区服：<b>亚服</b></div>
           </div>
         </div>
-        <div class="region-buttons" id="regionButtons" role="group" aria-labelledby="regionLabel" style="margin-bottom:16px"></div>
+        <div class="region-buttons" id="regionButtons" role="group" aria-labelledby="regionLabel" style="margin-bottom:16px" hidden></div>
 
         <div class="roles-head">
-          <h2>挑一个角色 <span class="count-pill">已选 <span id="pickedCount">0</span> 个要求</span></h2>
+          <h2>点选角色与武器 <span class="count-pill">已选 <span id="pickedCount">0</span> 个要求</span></h2>
           <button class="text-btn danger" type="button" id="clearAll">清空全部筛选</button>
         </div>
 
-        <div class="selected-list" id="selectedList" aria-label="已选角色"></div>
-        <div class="selected-actions" id="selectedActions" hidden><button type="button" class="primary-btn" id="searchSelected">搜索选中角色</button></div>
+        <div class="selected-list" id="selectedList" aria-label="已选角色与武器"></div>
+        <div class="selected-actions" id="selectedActions" hidden><button type="button" class="primary-btn" id="searchSelected">搜索选中条目</button></div>
 
         <div class="roles-head" style="margin-top:15px">
-          <h2 style="font-size:13px;font-weight:400;color:var(--muted)">重复点击同一角色可累加要求；再点 × 可逐个移除</h2>
+          <h2 style="font-size:13px;font-weight:400;color:var(--muted)">点选角色或武器即可弹出并筛选；重复点击可累加要求，再点 × 可逐个移除</h2>
+        </div>
+        <div class="catalog-tabs" id="catalogTabs" role="tablist" aria-label="条目分类" aria-controls="roleGrid">
+          <button type="button" class="category-btn on" data-kind="all" role="tab" aria-selected="true">全部</button>
+          <button type="button" class="category-btn" data-kind="角色" role="tab" aria-selected="false">角色</button>
+          <button type="button" class="category-btn" data-kind="武器" role="tab" aria-selected="false">武器</button>
         </div>
         <div class="role-grid" id="roleGrid"></div>
 
@@ -116,6 +115,15 @@
       <p class="preview-caption" id="previewCaption"></p>
     </div>
   </div>
+  <div class="filter-popup" id="filterPopup" hidden role="dialog" aria-modal="true" aria-labelledby="popupTitle">
+    <div class="filter-popup-panel">
+      <div class="filter-popup-head">
+        <div class="popup-identity"><img id="popupImage" src="" alt=""><div><small id="popupKind">角色筛选</small><strong id="popupTitle">筛选结果</strong></div></div>
+        <button type="button" class="filter-popup-close" id="filterPopupClose" aria-label="关闭筛选弹窗">×</button>
+      </div>
+      <p class="filter-popup-note" id="popupNote"></p>
+      <div class="filter-popup-results" id="filterPopupResults"></div>
+  </div></div>
   <div class="toast" id="toast" role="status" hidden></div>
   <noscript><p style="padding:25px;text-align:center">请启用浏览器 JavaScript 后再使用角色筛选功能。</p></noscript>
   <script src="data.js" defer></script>

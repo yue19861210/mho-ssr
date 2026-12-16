@@ -119,6 +119,15 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 2px rgb
 .modal-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .modal-top button { width: 28px; height: 28px; border: 0; border-radius: 50%; color: var(--text); background: rgba(255,255,255,.11); font-size: 18px; }
 .account-rows { display: flex; flex-wrap: wrap; gap: 10px; }
+.popup-note { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.popup-list { display: grid; gap: 10px; }
+.popup-account { border: 1px solid var(--line); border-radius: 11px; padding: 11px; background: rgba(7, 12, 20, .65); }
+.popup-account-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 9px; }
+.popup-account-head b { overflow-wrap: anywhere; }
+.popup-account-head span { color: var(--muted); font-size: 11px; }
+.popup-empty { color: var(--muted); text-align: center; padding: 35px 12px; border: 1px dashed var(--line); border-radius: 10px; line-height: 1.8; }
+.popup-list .role-chip img { width: 48px; height: 48px; }
+.popup-list .role-chip { width: 58px; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); color: #14100a; background: #f1ca87; border-radius: 8px; padding: 9px 14px; box-shadow: 0 7px 20px rgba(0,0,0,.28); font-size: 12px; z-index: 30; }
 .toast[hidden] { display: none; }
 @media (max-width: 760px) {

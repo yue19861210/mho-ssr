@@ -7,6 +7,8 @@
 
   let accounts = [], roleMap = new Map(), roles = [], machines = [];
   let rawUpdated = String(raw.updated || "");
+  let popupRole = null;
+  let popupReturnFocus = null;
 
   function normalizeAccounts(list) {
     return (Array.isArray(list) ? list : []).map((a, i) => ({
@@ -162,13 +164,14 @@
     $("updated").textContent = rawUpdated ? "更新于 " + rawUpdated : "本地数据";
     $("count").textContent = q ? `共找到 ${list.length} 个账号` : "";
     $("current").textContent = summary(q);
-    if (!q) { $("results").innerHTML = `<div class="empty"><b>选择条件后开始查找</b>可以按稀有角色、角色数量和机器号筛选。</div>`; renderPager(0); return; }
-    if (!list.length) { $("results").innerHTML = `<div class="empty"><b>暂无符合条件的账号</b>试试减少角色要求、放宽数量条件或清空筛选。</div>`; renderPager(0); return; }
+    if (!q) { $("results").innerHTML = `<div class="empty"><b>选择条件后开始查找</b>可以按稀有角色、角色数量和机器号筛选。</div>`; renderPager(0); if (popupRole) renderRolePopup(); return; }
+    if (!list.length) { $("results").innerHTML = `<div class="empty"><b>暂无符合条件的账号</b>试试减少角色要求、放宽数量条件或清空筛选。</div>`; renderPager(0); if (popupRole) renderRolePopup(); return; }
     const pages = state.limit === 0 ? 1 : Math.max(1, Math.ceil(list.length / state.limit));
     state.page = Math.max(1, Math.min(state.page, pages));
     const rows = state.limit === 0 ? list : list.slice((state.page - 1) * state.limit, state.page * state.limit);
     $("results").innerHTML = rows.map(accountHtml).join("");
     renderPager(list.length);
+    if (popupRole) renderRolePopup();
   }
 
   function applySearch() {
@@ -180,21 +183,79 @@
     state.applied = snapshot();
     state.matched = accounts.filter(a => matches(a, state.applied));
     state.page = 1;
-    render(); save();
+    render(); if (popupRole) renderRolePopup(); save();
   }
 
   function resetAll() {
+    closeRolePopup();
     state.q = ""; state.need = ""; state.op = "="; state.machine = ""; state.picked = []; state.order = [];
     $("q").value = ""; $("need").value = ""; $("machine").value = "";
     document.querySelectorAll("[data-op]").forEach(b => b.classList.toggle("on", b.dataset.op === "="));
     state.applied = snapshot(); state.matched = accounts.slice(); state.page = 1; buildRoles(); render(); save();
   }
 
-  function toggleRole(name) {
+  function toggleRole(name, showResults = true) {
     if (!roleMap.has(name)) return;
     state.picked.push(name);
     if (!state.order.includes(name)) state.order.push(name);
-    buildRoles(); save();
+    buildRoles();
+    if (showResults) {
+      state.q = $("q").value;
+      state.need = $("need").value.trim();
+      state.machine = $("machine").value;
+      state.applied = snapshot();
+      state.matched = accounts.filter(a => matches(a, state.applied));
+      state.page = 1;
+      render();
+      openRolePopup(name);
+    }
+    save();
+  }
+
+  function popupHtml() {
+    if (!popupRole || !state.applied) return "";
+    const required = state.picked.filter(name => name === popupRole).length;
+    $("rolePopupTitle").textContent = popupRole + " · 角色筛选";
+    $("rolePopupNote").textContent = "当前匹配 " + state.matched.length + " 个账号" +
+      (required > 1 ? "；已要求 " + required + " 次（锥数 ≥ " + (required - 1) + "）" : "；点选一次表示拥有该角色");
+    if (!state.matched.length) {
+      return '<div class="popup-empty">暂无符合条件的账号。<br>可以再点一次累加要求，或移除该角色后重新筛选。</div>';
+    }
+    return state.matched.map(a => {
+      return '<article class="popup-account"><div class="popup-account-head"><b>' +
+        (a.machine ? '<span class="machine-tag">' + esc(a.machine) + "</span>" : "") + esc(a.account) +
+        "</b><span>稀有角色 " + a.chars.length + " 个</span></div>" +
+        '<div class="account-roles">' + a.chars.map(c =>
+          '<div class="role-chip' + (c.name === popupRole ? " matched" : "") + '"><img src="' + esc(c.avatar) + '" alt="' + esc(c.name) + '" loading="lazy"><span class="cn">' + esc(c.name) + '</span>' + (c.cone ? '<span class="cone">' + c.cone + '锥</span>' : "") + "</div>"
+        ).join("") + "</div></article>";
+    }).join("");
+  }
+
+  function renderRolePopup() {
+    const popup = $("rolePopup");
+    if (popup.hidden || !popupRole) return;
+    $("rolePopupBody").innerHTML = popupHtml();
+  }
+
+  function openRolePopup(name) {
+    if (!roleMap.has(name)) return;
+    const popup = $("rolePopup");
+    if (popup.hidden) popupReturnFocus = document.activeElement;
+    popupRole = name;
+    popup.hidden = false;
+    renderRolePopup();
+    document.body.style.overflow = "hidden";
+    $("rolePopupClose").focus();
+  }
+
+  function closeRolePopup() {
+    const popup = $("rolePopup");
+    if (popup.hidden) return;
+    popup.hidden = true;
+    popupRole = null;
+    document.body.style.overflow = "";
+    if (popupReturnFocus && popupReturnFocus.isConnected) popupReturnFocus.focus();
+    popupReturnFocus = null;
   }
 
   function removeRole(name) {
@@ -202,6 +263,15 @@
     state.picked.splice(i, 1);
     if (!state.picked.includes(name)) state.order = state.order.filter(x => x !== name);
     buildRoles(); save();
+  }
+
+  function syncRoleFilter() {
+    if (!state.applied) return;
+    state.applied = { ...state.applied, picked: state.picked.slice(), order: state.order.slice() };
+    state.matched = accounts.filter(a => matches(a, state.applied));
+    state.page = 1;
+    render();
+    if (popupRole) renderRolePopup();
   }
 
   function copyText(text) {
@@ -242,21 +312,33 @@
             order: (state.applied.order || []).filter(name => roleMap.has(name)) };
           state.matched = accounts.filter(a => matches(a, state.applied));
         }
-        buildRoles(); render();
+        buildRoles();
+        if (popupRole && !roleMap.has(popupRole)) closeRolePopup();
+        render();
       })
       .catch(() => {});
   }
 
   function bind() {
-    $("roles").addEventListener("click", e => { const b = e.target.closest("[data-role]"); if (b) toggleRole(b.dataset.role); });
-    $("selected").addEventListener("click", e => { const b = e.target.closest("[data-remove]"); if (b) removeRole(b.dataset.remove); });
+    $("roles").addEventListener("click", e => {
+      const b = e.target.closest("[data-role]");
+      if (!b) return;
+      toggleRole(b.dataset.role, true);
+    });
+    $("selected").addEventListener("click", e => {
+      const b = e.target.closest("[data-remove]");
+      if (!b) return;
+      removeRole(b.dataset.remove);
+      syncRoleFilter();
+      save();
+    });
     document.querySelectorAll("[data-op]").forEach(b => b.addEventListener("click", () => {
       state.op = b.dataset.op;
       document.querySelectorAll("[data-op]").forEach(x => x.classList.toggle("on", x === b));
     }));
     $("search").addEventListener("click", applySearch);
     $("reset").addEventListener("click", resetAll);
-    $("clearRoles").addEventListener("click", () => { state.picked = []; state.order = []; buildRoles(); save(); });
+    $("clearRoles").addEventListener("click", () => { state.picked = []; state.order = []; buildRoles(); syncRoleFilter(); save(); });
     $("q").addEventListener("keydown", e => { if (e.key === "Enter") applySearch(); });
     $("need").addEventListener("keydown", e => { if (e.key === "Enter") applySearch(); });
     $("machine").addEventListener("change", save);
@@ -268,8 +350,12 @@
         setTimeout(() => { if (b.isConnected) { b.textContent = "复制编号"; b.classList.remove("done"); } }, 1800);
       });
     });
-    $("pager").addEventListener("click", e => { const b = e.target.closest("[data-page]"); if (!b || b.disabled) return; state.page = Number(b.dataset.page); render(); save(); });
-    $("pager").addEventListener("change", e => { if (e.target.id !== "size") return; state.limit = Number(e.target.value); state.page = 1; render(); save(); });
+    $("pager").addEventListener("click", e => { const b = e.target.closest("[data-page]"); if (!b || b.disabled) return; state.page = Number(b.dataset.page); render(); renderRolePopup(); save(); });
+    $("pager").addEventListener("change", e => { if (e.target.id !== "size") return; state.limit = Number(e.target.value); state.page = 1; render(); renderRolePopup(); save(); });
+    $("rolePopupClose").addEventListener("click", closeRolePopup);
+    $("rolePopup").addEventListener("click", e => { if (e.target === $("rolePopup")) closeRolePopup(); });
+    $("rolePopup").addEventListener("error", e => { if (e.target && e.target.tagName === "IMG") { e.target.style.display = "none"; } }, true);
+    document.addEventListener("keydown", e => { if (e.key === "Escape") closeRolePopup(); });
   }
 
   function init() {
