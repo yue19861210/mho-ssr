@@ -422,14 +422,15 @@
     const allRoles = account.role_images.map((role, index) => {
       const meta = [role.level, role.element].filter(Boolean).join(" · ");
       const dupBadge = (role.dup && role.copy === 1) ? '<span class="dup-mark" title="同一账号重复持有 ' + role.count + ' 份">重复×' + role.count + "</span>" : "";
+      const copyNote = role.dup ? "第" + role.copy + "/" + role.count + "份" : "";
       return '<div class="account-role-card' + (highlights[index] ? " matched" : "") + (role.dup ? " dup" : "") + '">' +
         (highlights[index] ? '<span class="unit-mark">命中</span>' : "") +
         dupBadge +
         '<button type="button" class="thumb" data-preview-img="' + esc(safeAssetUrl(role.img)) + '" data-preview-name="' + esc(role.name) +
         '" data-preview-meta="' + esc(meta) + '" aria-label="查看' + esc(role.name) + '大图">' +
         '<img src="' + esc(safeAssetUrl(role.img)) + '" alt="' + esc(role.name) + '" loading="lazy"></button>' +
-        '<div class="role-caption">' + esc(role.name) + (role.dup ? " ×" + role.count : "") + "</div>" +
-        '<div class="role-note">' + esc(meta) + "</div></div>";
+        '<div class="role-caption">' + esc(role.name) + "</div>" +
+        '<div class="role-note">' + esc([copyNote, meta].filter(Boolean).join(" · ")) + "</div></div>";
     }).join("");
     const count = accountRoleCount(account, Boolean(state.applied && state.applied.dedupe));
     const imageUrl = /^https?:\/\//i.test(String(account.user_imgurl || "")) ? String(account.user_imgurl) : "";
