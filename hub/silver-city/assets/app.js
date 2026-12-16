@@ -29,7 +29,11 @@
             name: String(entry.name || (known ? known.name : "未命名条目")),
             img: String(entry.img || (known ? known.img : "assets/placeholder.svg")),
             level: String(entry.level || (known ? known.level : "")),
-            element: String(entry.element || "")
+            element: String(entry.element || ""),
+            count: Number(entry.count) > 1 ? Number(entry.count) : 1,
+            copy: Number(entry.copy) || 0,
+            dup: Boolean(entry.dup),
+            s: String(entry.s || "")
           };
         });
         return Object.assign({}, item, { code, district: ONLY_DISTRICT, role_images: mapped, expanded: false });
@@ -249,7 +253,8 @@
         "：拥有 " + owned + " 个" + (matched > 1 ? "，当前要求 " + matched + " 个" : "") + "</div>" +
         '<div class="popup-account-roles">' + account.role_images.map(entry =>
           '<span class="popup-role-chip' + ((state.applied.selectedRoles || []).filter(code => code === entry.code).length ? " matched" : "") +
-          '"><img src="' + esc(safeAssetUrl(entry.img)) + '" alt="' + esc(entry.name) + '" loading="lazy"><span>' + esc(entry.name) + "</span></span>"
+          (entry.dup ? " dup" : "") + '"><img src="' + esc(safeAssetUrl(entry.img)) + '" alt="' + esc(entry.name) + '" loading="lazy"><span>' + esc(entry.name) +
+          (entry.dup ? " ×" + entry.count : "") + "</span></span>"
         ).join("") + "</div></article>";
     }).join("") + (list.length > visible.length
       ? '<button type="button" class="popup-more" id="popupMore">继续显示更多账号（已显示 ' + visible.length + ' / ' + list.length + '）</button>'
@@ -416,21 +421,24 @@
     const highlights = highlightCounts(account, state.applied);
     const allRoles = account.role_images.map((role, index) => {
       const meta = [role.level, role.element].filter(Boolean).join(" · ");
-      return '<div class="account-role-card' + (highlights[index] ? " matched" : "") + '">' +
+      const dupBadge = (role.dup && role.copy === 1) ? '<span class="dup-mark" title="同一账号重复持有 ' + role.count + ' 份">重复×' + role.count + "</span>" : "";
+      return '<div class="account-role-card' + (highlights[index] ? " matched" : "") + (role.dup ? " dup" : "") + '">' +
         (highlights[index] ? '<span class="unit-mark">命中</span>' : "") +
+        dupBadge +
         '<button type="button" class="thumb" data-preview-img="' + esc(safeAssetUrl(role.img)) + '" data-preview-name="' + esc(role.name) +
         '" data-preview-meta="' + esc(meta) + '" aria-label="查看' + esc(role.name) + '大图">' +
         '<img src="' + esc(safeAssetUrl(role.img)) + '" alt="' + esc(role.name) + '" loading="lazy"></button>' +
-        '<div class="role-caption">' + esc(role.name) + "</div>" +
+        '<div class="role-caption">' + esc(role.name) + (role.dup ? " ×" + role.count : "") + "</div>" +
         '<div class="role-note">' + esc(meta) + "</div></div>";
     }).join("");
     const count = accountRoleCount(account, Boolean(state.applied && state.applied.dedupe));
     const imageUrl = /^https?:\/\//i.test(String(account.user_imgurl || "")) ? String(account.user_imgurl) : "";
     const times = "上传时间：" + esc(account.add_time || "未记录") +
       (account.update_time ? "　更新时间：" + esc(account.update_time) : "");
-    return '<article class="account-card" data-code="' + esc(account.code) + '">' +
+    return '<article class="account-card' + (account.dup ? " has-dup" : "") + '" data-code="' + esc(account.code) + '">' +
       '<div class="account-head"><div class="account-id">' +
       '<strong><span class="account-district">' + esc(account.district || "未分区") + "</span>编号：" + esc(account.code) + "</strong>" +
+      (account.dup ? '<span class="dup-tag">含重复</span>' : "") +
       "<span>角色数量：" + count + (state.applied && state.applied.dedupe ? "（去重）" : "（条目）") + "</span></div>" +
       '<div class="account-btns"><button type="button" class="small-btn" data-copy="' + esc(account.code) + '">复制编号</button>' +
       (imageUrl ? '<button type="button" class="small-btn" data-account-image="' + esc(imageUrl) + '">查看账号图片</button>' : "") +

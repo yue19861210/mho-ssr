@@ -261,6 +261,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   position: absolute; top: 4px; right: 4px; font-size: 10px; line-height: 16px;
   padding: 0 5px; border-radius: 5px; color: #fff; background: var(--accent);
 }
+.account-role-card .dup-mark {
+  position: absolute; top: 4px; left: 4px; z-index: 2; font-size: 9px; line-height: 15px;
+  padding: 0 4px; border-radius: 5px; color: #fff; background: #e0563f;
+  box-shadow: 0 1px 4px rgba(224, 86, 63, .35);
+}
+.account-role-card.dup .thumb { box-shadow: 0 0 0 2px #e0563f; }
+.account-role-card.dup .role-caption { color: #c8452f; }
+.account-card.has-dup { border-color: #f0b9ae; }
+.dup-tag {
+  display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 5px;
+  background: #fdecea; color: #c8452f; font-size: 11px; font-weight: 700;
+}
+:root[data-theme="dark"] .dup-tag { background: #3a1f1a; color: #ff9a85; }
+:root[data-theme="dark"] .account-role-card.dup .role-caption { color: #ff9a85; }
+.popup-role-chip.dup { border-color: #e0563f; color: #c8452f; background: #fdecea; }
+:root[data-theme="dark"] .popup-role-chip.dup { background: #3a1f1a; color: #ff9a85; }
 .role-caption { margin-top: 3px; font-size: 10px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .account-role-card .role-note { color: var(--muted); font-size: 9px; min-height: 0; line-height: 1.25; }
 .account-role-card[hidden] { display: none; }
