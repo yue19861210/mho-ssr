@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="少女前线2账号自选：按稀有角色、数量和账号筛选。">
+  <title>少女前线2 · 账号自选</title>
+  <link rel="stylesheet" href="assets/gf2.css">
+</head>
+<body>
+<header class="gf2-head">
+  <div class="wrap head-row">
+    <a class="back" href="../">← 游戏入口</a>
+    <div class="head-brand"><span class="head-icon">2</span><div><h1>少女前线2</h1><small>账号自选</small></div></div>
+    <div class="head-meta"><b id="accountTotal">—</b><span>个账号</span><span class="sep">·</span><span id="updated">加载中</span></div>
+  </div>
+</header>
+<main class="wrap">
+  <section class="intro">
+    <p class="eyebrow">GIRLS' FRONTLINE 2</p>
+    <h2>指挥官，欢迎回来。</h2>
+    <p>按稀有角色筛选库存。重复点击同一角色可提高要求，例如角色有 3 锥时点击 4 次即可筛选该要求。</p>
+  </section>
+  <section class="panel" aria-label="筛选条件">
+    <div class="filter-line">
+      <div class="field"><label for="q">账号编号</label><input id="q" type="search" placeholder="输入账号编号，留空显示全部" autocomplete="off"></div>
+      <div class="field small"><label for="need">稀有角色数量</label><div class="inline"><button type="button" class="chip-btn on" data-op="=">等于</button><button type="button" class="chip-btn" data-op=">=">大于等于</button><input id="need" type="number" min="0" step="1" inputmode="numeric" placeholder="数量"></div></div>
+      <div class="field small"><label for="machine">机器号</label><select id="machine"><option value="">全部</option></select></div>
+    </div>
+    <div class="heading"><h3>角色筛选 <span id="picked">已选 0 个</span></h3><button type="button" class="text-btn" id="clearRoles" hidden>清空角色</button></div>
+    <div class="selected" id="selected" aria-label="已选角色"></div>
+    <div class="roles" id="roles"></div>
+    <div class="actions"><button type="button" class="ghost" id="reset">重置条件</button><button type="button" class="primary" id="search">搜索账号</button></div>
+  </section>
+  <section class="results-block" aria-live="polite">
+    <div class="result-head"><h3>账号信息</h3><span id="count"></span></div>
+    <p class="current" id="current"></p>
+    <div id="results"></div>
+    <nav class="pager" id="pager" aria-label="分页" hidden></nav>
+  </section>
+</main>
+<footer class="wrap foot">少女前线2 · 账号自选 · 数据为公开库存</footer></div>
+<div class="toast" id="toast" hidden role="status"></div>
+<script src="data.js" defer></script>
+<script src="assets/gf2.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-label="图片暂不可用">
+  <rect width="320" height="320" fill="#eef1f7"/>
+  <circle cx="160" cy="123" r="47" fill="#c9d1e5"/>
+  <path d="M72 292c8-67 44-101 88-101s80 34 88 101" fill="#c9d1e5"/>
+  <text x="160" y="66" text-anchor="middle" font-family="Microsoft YaHei,sans-serif" font-size="22" fill="#76829b">图片加载失败</text>
+</svg>
