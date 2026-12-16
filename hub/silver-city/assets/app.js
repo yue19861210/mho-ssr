@@ -36,6 +36,7 @@
       });
       return {
         code: String(item && item.code != null ? item.code : "未编号-" + (index + 1)),
+        machine: String(item && item.machine || "").trim(),
         district: ONLY_DISTRICT,
         text: String(item && item.text || ""),
         add_time: String(item && item.add_time || ""),
@@ -62,8 +63,6 @@
     searched: false,
     applied: null,
     matched: [],
-    popupCode: null,
-    popupLimit: 20,
     toastTimer: 0
   };
 
@@ -186,7 +185,9 @@
     }).join("");
     return '<article class="card' + (account.dup ? " has-dup" : "") + '" data-code="' + esc(account.code) + '">' +
       '<div class="card-head"><div class="card-id">' +
-      '<strong><span class="district">' + esc(account.district) + "</span>编号：" + esc(account.code) + "</strong>" +
+      '<strong>' +
+      (account.machine ? '<span class="machine-tag">' + esc(account.machine) + "</span>" : "") +
+      '<span class="district">' + esc(account.district) + "</span>编号：" + esc(account.code) + "</strong>" +
       (account.dup ? '<span class="dup-tag">含重复</span>' : "") +
       '<span class="cnt">角色数量：' + accountRoleCount(account) + "</span></div>" +
       '<button type="button" class="copy" data-copy="' + esc(account.code) + '">复制编号</button></div>' +
@@ -234,50 +235,6 @@
     box.hidden = false;
   }
 
-  function renderPopup() {
-    if (!state.popupCode) return;
-    const role = roleByCode.get(state.popupCode);
-    if (!role) return;
-    const list = state.matched;
-    const required = state.picked.filter(c => c === state.popupCode).length;
-    $("popupTitle").textContent = role.name;
-    $("popupKind").textContent = kindLabel(role) + "筛选";
-    $("popupImg").src = role.img;
-    $("popupNote").textContent = "当前匹配 " + list.length + " 个账号" +
-      (required > 1 ? "；已要求 " + required + " 个" : "");
-    if (!list.length) {
-      $("popupList").innerHTML = '<div class="empty">暂无符合条件的账号</div>';
-      return;
-    }
-    const visible = list.slice(0, state.popupLimit);
-    $("popupList").innerHTML = visible.map(account => {
-      const owned = account.role_images.filter(r => r.code === state.popupCode).length;
-      return '<article class="p-acc"><div class="p-head"><strong>编号：' + esc(account.code) + "</strong>" +
-        "<span>角色数量 " + accountRoleCount(account) + "</span></div>" +
-        '<div class="p-sub">' + esc(role.name) + "：拥有 " + owned + " 个" +
-        (owned > 1 ? "（重复）" : "") + "</div>" +
-        '<div class="p-roles">' + account.role_images.map(r =>
-          '<span class="p-chip' + (r.code === state.popupCode ? " matched" : "") + (r.dup ? " dup" : "") + '">' +
-          '<img src="' + esc(r.img) + '" alt="' + esc(r.name) + '" loading="lazy"><span>' + esc(r.name) +
-          (r.dup ? " ×" + r.count : "") + "</span></span>").join("") + "</div></article>";
-    }).join("") + (list.length > visible.length
-      ? '<button type="button" class="more" id="popupMore">继续显示更多（' + visible.length + " / " + list.length + "）</button>" : "");
-  }
-
-  function openPopup(code) {
-    state.popupCode = code;
-    state.popupLimit = 20;
-    $("popup").hidden = false;
-    document.body.style.overflow = "hidden";
-    renderPopup();
-  }
-
-  function closePopup() {
-    $("popup").hidden = true;
-    state.popupCode = null;
-    document.body.style.overflow = "";
-  }
-
   function toggleRole(code) {
     if (!roleByCode.has(code)) return;
     state.picked.push(code);
@@ -285,7 +242,6 @@
     buildRoles();
     buildSelected();
     applySearch(false);
-    openPopup(code);
   }
 
   function removeRole(code) {
@@ -296,7 +252,6 @@
     buildRoles();
     buildSelected();
     if (state.searched) applySearch(false);
-    if (state.popupCode) renderPopup();
   }
 
   function resetAll() {
@@ -381,12 +336,6 @@
       state.page = 1;
       renderResults();
     });
-    $("popupClose").addEventListener("click", closePopup);
-    $("popup").addEventListener("click", e => { if (e.target === $("popup")) closePopup(); });
-    $("popupList").addEventListener("click", e => {
-      if (e.target.closest("#popupMore")) { state.popupLimit += 20; renderPopup(); }
-    });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("popup").hidden) closePopup(); });
   }
 
   function init() {

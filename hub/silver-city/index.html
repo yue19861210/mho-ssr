@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#667eea">
-  <meta name="description" content="白银之城 亚服账号自选：只展示 5★ 角色与武器，点选即出匹配账号，重复持有标红。">
+  <meta name="description" content="白银之城 亚服账号自选：只展示 5★ 角色与武器，点选下方直接出匹配账号，重复持有标红。">
   <title>白银之城 · 亚服账号自选</title>
   <link rel="icon" href="assets/cover.jpg">
   <link rel="stylesheet" href="assets/style.css">
@@ -16,7 +16,7 @@
       <img src="assets/cover.jpg" alt="白银之城" class="hero-cover" width="54" height="54">
       <div class="hero-text">
         <h1>白银之城</h1>
-        <p>亚服账号自选 · 仅 5★ 角色与武器 · 点选即出匹配账号</p>
+        <p>亚服账号自选 · 仅 5★ 角色与武器 · 点选即出匹配账号 · 卡片上蓝色数字是机器号</p>
       </div>
       <div class="hero-stat">
         <strong id="totalNumber">0</strong> 个账号
@@ -70,18 +70,6 @@
     <div id="resultsBody"></div>
     <nav class="pager" id="pagination" hidden></nav>
   </section>
-</div>
-
-<div class="popup" id="popup" hidden role="dialog" aria-modal="true" aria-labelledby="popupTitle">
-  <div class="popup-panel">
-    <div class="popup-head">
-      <img id="popupImg" src="assets/placeholder.svg" alt="">
-      <div><small id="popupKind">角色筛选</small><strong id="popupTitle">筛选结果</strong></div>
-      <button type="button" class="x" id="popupClose" aria-label="关闭">×</button>
-    </div>
-    <p class="popup-note" id="popupNote"></p>
-    <div class="popup-list" id="popupList"></div>
-  </div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
