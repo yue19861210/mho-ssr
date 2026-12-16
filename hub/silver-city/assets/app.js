@@ -67,6 +67,7 @@
     theme: "default",
     toastTimer: null,
     popupCode: null,
+    popupLimit: 20,
     popupReturnFocus: null
   };
 
@@ -237,7 +238,9 @@
       $("filterPopupResults").innerHTML = '<div class="popup-empty">暂无符合条件的亚服账号。<br>可以再点一次累加要求，或移除条目后重新筛选。</div>';
       return;
     }
-    $("filterPopupResults").innerHTML = list.map(account => {
+    // 仅渲染首批账号，避免匹配条目很多时一次性创建大量节点和图片。
+    const visible = list.slice(0, state.popupLimit);
+    $("filterPopupResults").innerHTML = visible.map(account => {
       const owned = account.role_images.filter(entry => entry.code === state.popupCode).length;
       const matched = (state.applied.selectedRoles || []).filter(code => code === state.popupCode).length;
       return '<article class="popup-account"><div class="popup-account-head"><strong>编号：' + esc(account.code) + '</strong>' +
@@ -248,8 +251,18 @@
           '<span class="popup-role-chip' + ((state.applied.selectedRoles || []).filter(code => code === entry.code).length ? " matched" : "") +
           '"><img src="' + esc(safeAssetUrl(entry.img)) + '" alt="' + esc(entry.name) + '" loading="lazy"><span>' + esc(entry.name) + "</span></span>"
         ).join("") + "</div></article>";
-    }).join("");
+    }).join("") + (list.length > visible.length
+      ? '<button type="button" class="popup-more" id="popupMore">继续显示更多账号（已显示 ' + visible.length + ' / ' + list.length + '）</button>'
+      : "");
     $("filterPopupResults").querySelectorAll("img").forEach(img => img.addEventListener("error", imageError));
+  }
+
+  function showMorePopupResults() {
+    if (!state.popupCode) return;
+    state.popupLimit += 20;
+    renderPopupResults();
+    const more = $("popupMore");
+    if (more && more.scrollIntoView) more.scrollIntoView({ block: "nearest" });
   }
 
   function openFilterPopup(code) {
@@ -258,6 +271,7 @@
     const popup = $("filterPopup");
     if (popup.hidden) state.popupReturnFocus = document.activeElement;
     state.popupCode = code;
+    state.popupLimit = 20;
     $("popupTitle").textContent = role.name;
     $("popupKind").textContent = kindLabel(role) + "筛选";
     $("popupImage").src = safeAssetUrl(role.img);
@@ -810,6 +824,9 @@
     $("preview").addEventListener("click", event => { if (event.target === $("preview")) closePreview(); });
     $("previewImage").addEventListener("error", imageError);
     $("filterPopupClose").addEventListener("click", closeFilterPopup);
+    $("filterPopupResults").addEventListener("click", event => {
+      if (event.target.closest("#popupMore")) showMorePopupResults();
+    });
     $("filterPopup").addEventListener("click", event => { if (event.target === $("filterPopup")) closeFilterPopup(); });
     $("filterPopup").addEventListener("error", event => {
       if (event.target && event.target.tagName === "IMG") imageError(event);

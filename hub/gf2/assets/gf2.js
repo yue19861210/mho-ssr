@@ -8,6 +8,7 @@
   let accounts = [], roleMap = new Map(), roles = [], machines = [];
   let rawUpdated = String(raw.updated || "");
   let popupRole = null;
+  let popupLimit = 20;
   let popupReturnFocus = null;
 
   function normalizeAccounts(list) {
@@ -152,7 +153,8 @@
     if (!state.applied || total === 0) { box.hidden = true; box.innerHTML = ""; return; }
     const pages = state.limit === 0 ? 1 : Math.max(1, Math.ceil(total / state.limit));
     state.page = Math.max(1, Math.min(state.page, pages));
-    const size = `<select id="size" aria-label="每页数量">${[[10,"10/页"],[20,"20/页"],[50,"50/页"],[100,"100/页"],[0,"全部"]].map(([v,t])=>`<option value="${v}"${v===state.limit?" selected":""}>${t}</option>`).join("")}</select>`;
+    const sizes = [[10,"10/页"],[20,"20/页"],[50,"50/页"],[0,"全部"]];
+    const size = `<select id="size" aria-label="每页数量">${sizes.map(([v,t])=>`<option value="${v}"${v===state.limit?" selected":""}>${t}</option>`).join("")}</select>`;
     box.innerHTML = `<button type="button" data-page="${state.page-1}"${state.page===1?" disabled":""}>‹</button><button type="button" class="on">${state.page}</button><button type="button" data-page="${state.page+1}"${state.page===pages?" disabled":""}>›</button><span class="info">第 ${state.page} / ${pages} 页 · 共 ${total} 个</span>${size}`;
     box.hidden = false;
   }
@@ -221,14 +223,26 @@
     if (!state.matched.length) {
       return '<div class="popup-empty">暂无符合条件的账号。<br>可以再点一次累加要求，或移除该角色后重新筛选。</div>';
     }
-    return state.matched.map(a => {
+    // 仅生成前 20 个账号卡片，大量匹配时由按钮追加，避免一次渲染数百条记录。
+    const visible = state.matched.slice(0, popupLimit);
+    return visible.map(a => {
       return '<article class="popup-account"><div class="popup-account-head"><b>' +
         (a.machine ? '<span class="machine-tag">' + esc(a.machine) + "</span>" : "") + esc(a.account) +
         "</b><span>稀有角色 " + a.chars.length + " 个</span></div>" +
         '<div class="account-roles">' + a.chars.map(c =>
           '<div class="role-chip' + (c.name === popupRole ? " matched" : "") + '"><img src="' + esc(c.avatar) + '" alt="' + esc(c.name) + '" loading="lazy"><span class="cn">' + esc(c.name) + '</span>' + (c.cone ? '<span class="cone">' + c.cone + '锥</span>' : "") + "</div>"
         ).join("") + "</div></article>";
-    }).join("");
+    }).join("") + (state.matched.length > visible.length
+      ? '<button type="button" class="popup-more" id="rolePopupMore">继续显示更多账号（已显示 ' + visible.length + ' / ' + state.matched.length + '）</button>'
+      : "");
+  }
+
+  function showMoreRolePopup() {
+    if (!popupRole) return;
+    popupLimit += 20;
+    renderRolePopup();
+    const more = $("rolePopupMore");
+    if (more && more.scrollIntoView) more.scrollIntoView({ block: "nearest" });
   }
 
   function renderRolePopup() {
@@ -242,6 +256,7 @@
     const popup = $("rolePopup");
     if (popup.hidden) popupReturnFocus = document.activeElement;
     popupRole = name;
+    popupLimit = 20;
     popup.hidden = false;
     renderRolePopup();
     document.body.style.overflow = "hidden";
@@ -352,6 +367,9 @@
     });
     $("pager").addEventListener("click", e => { const b = e.target.closest("[data-page]"); if (!b || b.disabled) return; state.page = Number(b.dataset.page); render(); renderRolePopup(); save(); });
     $("pager").addEventListener("change", e => { if (e.target.id !== "size") return; state.limit = Number(e.target.value); state.page = 1; render(); renderRolePopup(); save(); });
+    $("rolePopupBody").addEventListener("click", e => {
+      if (e.target.closest("#rolePopupMore")) showMoreRolePopup();
+    });
     $("rolePopupClose").addEventListener("click", closeRolePopup);
     $("rolePopup").addEventListener("click", e => { if (e.target === $("rolePopup")) closeRolePopup(); });
     $("rolePopup").addEventListener("error", e => { if (e.target && e.target.tagName === "IMG") { e.target.style.display = "none"; } }, true);

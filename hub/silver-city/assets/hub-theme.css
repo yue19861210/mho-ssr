@@ -1,19 +1,21 @@
-/* 白银之城独立页：使用官方主视觉做背景，保留原有筛选交互。 */
+/* 白银之城独立选号页：使用纯色深色界面，不加载主视觉背景，也不使用毛玻璃模糊。 */
 body {
-  background: linear-gradient(180deg, rgba(8,10,24,.46), rgba(8,11,24,.84) 42%, #0a0e1a 100%),
-    url("../../assets/silver-hero.jpg") center 24% / cover fixed no-repeat;
+  background: #0a0e1a;
+  background-image: none;
   background-color: #0a0e1a;
 }
 body > .page { position: relative; z-index: 0; }
-.hero { background: rgba(10,13,29,.36); border-bottom: 1px solid rgba(255,255,255,.15); backdrop-filter: blur(7px); }
-.hero::after { color: rgba(255,255,255,.07); }
+.hero { background: #101829; border-bottom: 1px solid rgba(255,255,255,.13); backdrop-filter: none; }
+.hero::after { color: rgba(255,255,255,.055); }
 :root[data-theme="default"] {
-  --bg: #0a0e1a; --card: rgba(18,23,38,.91); --text: #edf0f7; --muted: #aab3c6;
-  --border: rgba(255,255,255,.14); --shadow: 0 18px 45px rgba(0,0,0,.26);
+  --bg: #080d18; --card: #121a2a; --text: #edf0f7; --muted: #aab3c6;
+  --border: rgba(255,255,255,.12); --shadow: 0 4px 14px rgba(0,0,0,.16);
   --chip-bg: rgba(255,255,255,.07); --primary: #d5c5ff; --accent: #d7b8ff;
 }
-.search-panel, .demo-banner, .account-card { backdrop-filter: blur(9px); }
-.filter-popup-panel { background: rgba(18,23,38,.98); }
-.filter-popup-panel .popup-account { background: rgba(9,13,25,.72); }
-.filter-popup-panel .popup-role-chip { background: rgba(20,26,43,.92); }
-.hero-cover { background: #171d31; }
+.search-panel, .demo-banner, .account-card { backdrop-filter: none; }
+.filter-popup { backdrop-filter: none; background: rgba(3,6,14,.88); }
+.filter-popup-panel { background: #111929; }
+.filter-popup-panel .popup-account { background: #0a101c; }
+.filter-popup-panel .popup-role-chip { background: #131c2e; }
+.hero-cover { width: 54px; height: 54px; border-radius: 13px; background: #171d31; }
+.hero-top { gap: 12px; }
