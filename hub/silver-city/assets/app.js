@@ -178,7 +178,7 @@
         ? '<span class="dup-mark">重复×' + role.count + "</span>" : "";
       const copyNote = role.dup ? "第" + role.copy + "/" + role.count + "份" : "";
       return '<div class="rcard' + (hit ? " matched" : "") + (role.dup ? " dup" : "") + '">' +
-        (hit ? '<span class="hit">命中</span>' : "") + dupBadge +
+        dupBadge +
         '<div class="rthumb"><img src="' + esc(role.img) + '" alt="' + esc(role.name) + '" loading="lazy"></div>' +
         '<div class="rname">' + esc(role.name) + "</div>" +
         '<div class="rnote">' + esc([copyNote, role.level].filter(Boolean).join(" · ")) + "</div></div>";
