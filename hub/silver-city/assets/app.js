@@ -3,26 +3,7 @@
 
   const raw = window.SILVER_DATA || {};
   const rawCatalog = Array.isArray(raw.catalog) ? raw.catalog : [];
-  // 有的机器是老脚本，重建 catalog 时把 code 写空 —— 这里用内置 S 码→SST 码表兜底，
-  // 保证 code / 图片 永远能推导出来，条目不会被过滤掉。
-  const S2CODE = {
-    "1501": "SST_8", "1502": "SST_13", "1503": "SST_14", "1504": "SST_12",
-    "1505": "SST_15", "1506": "SST_6", "1507": "SST_25", "1508": "SST_7",
-    "1509": "SST_16",
-    "12053001": "SST_27", "12056001": "SST_33", "12052001": "SST_31",
-    "12051002": "SST_39", "12053003": "SST_38", "12055002": "SST_28"
-  };
-  const fixCatalog = list => (Array.isArray(list) ? list : []).map(item => {
-    if (!item || typeof item !== "object") return item;
-    const s = String(item.s || "");
-    let code = String(item.code || "").trim();
-    if (!code) code = S2CODE[s] || "";
-    const img = (String(item.img || "").trim() && String(item.img) !== "assets/placeholder.svg")
-      ? item.img
-      : (code.indexOf("SST_") === 0 ? "assets/catalog/" + code + ".jpg" : "assets/placeholder.svg");
-    return Object.assign({}, item, { code: code || s, img: img });
-  });
-  const catalog = fixCatalog(rawCatalog).filter(item => item && item.name && item.code);
+  const catalog = rawCatalog.filter(item => item && item.code && item.name);
   const roles = catalog.filter(item => item.category !== "区服");
   const roleByCode = new Map(roles.map(item => [item.code, item]));
   const roleByS = new Map(roles.filter(item => item.s).map(item => [String(item.s), item]));
