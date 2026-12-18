@@ -6,7 +6,6 @@
   const catalog = rawCatalog.filter(item => item && item.code && item.name);
   const roles = catalog.filter(item => item.category !== "区服");
   const roleByCode = new Map(roles.map(item => [item.code, item]));
-  const roleByS = new Map(roles.filter(item => item.s).map(item => [String(item.s), item]));
   const ONLY_DISTRICT = "亚服";
 
   const esc = v => String(v == null ? "" : v)
@@ -23,19 +22,16 @@
     return (Array.isArray(list) ? list : []).map((item, index) => {
       const entries = item && Array.isArray(item.role_images) ? item.role_images : [];
       const mapped = entries.map(entry => {
-        const sKey = String(entry.s || "");
-        // 精简数据里 role_images 只存 s（角色ID），code/名字/图 都从 catalog 按 s 反查
-        const known = roleByCode.get(String(entry.code || "")) || roleByS.get(sKey);
-        const code = String(entry.code || (known ? known.code : ""));
+        const known = roleByCode.get(String(entry.code || ""));
         return {
-          code: code,
+          code: String(entry.code || ""),
           name: String(entry.name || (known ? known.name : "未命名条目")),
           img: String(entry.img || (known ? known.img : "assets/placeholder.svg")),
           level: String(entry.level || (known ? known.level : "")),
           count: Number(entry.count) > 1 ? Number(entry.count) : 1,
           copy: Number(entry.copy) || 0,
-          dup: Boolean(entry.dup || (Number(entry.count) > 1 && !entry.copy)),
-          s: sKey
+          dup: Boolean(entry.dup),
+          s: String(entry.s || "")
         };
       });
       return {
@@ -343,10 +339,8 @@
   }
 
   function init() {
-    const tn = $("totalNumber");
-    if (tn) tn.textContent = accounts.length;
-    const ut = $("updatedTime");
-    if (ut) ut.textContent = rawUpdated ? "更新于 " + rawUpdated : "";
+    $("totalNumber").textContent = accounts.length;
+    $("updatedTime").textContent = rawUpdated ? "更新于 " + rawUpdated : "";
     buildRoles();
     buildSelected();
     bind();
