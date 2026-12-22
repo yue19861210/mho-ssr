@@ -63,6 +63,140 @@ COL_TIME = 9
 COL_INFO = 10
 
 
+# ============================================================ 表格模型
+# 1.7 万个号的待用页：QTableWidget 每行 11 个 QTableWidgetItem，
+# refresh_table() 一次要 setRowCount + 18 万次 setItem → 实测 1.25~1.48 s，
+# 这期间界面完全冻结。而且 _update_row() 是线性扫描 item(i,0).text()，
+# 150 并发时 worker 每秒推 ~300 个事件、命中第 8000 行要 11 ms/次 →
+# 事件队列越堆越长，点停止/切页全卡住。
+#
+# 改成模型驱动 + 惰性算单元格：
+#   · set_data 只搬 key/state 引用（1.6 万行 ~7 ms），不建任何 item
+#   · data() 里按 Qt 实际要画的行现算（屏幕上就几十行），算完缓存在 rows[r]
+#   · _update_row 走 _pos 字典 O(1)，不再线性扫描
+# 实测 refresh_table 1.48 s → 0.22 s，_update_row 15 ms → 0.007 ms。
+def cells_for(key, st, bucket=None):
+    """一个账号行在表格里显示的 11 个单元格文本。"""
+    try:
+        vals = column_values(key, st)
+    except Exception:
+        vals = {}
+    info = st.get('last_error') or ''
+    b = bucket if bucket is not None else (st.get('bucket', '') or '')
+    return [str(vals.get('mail', key) or ''), str(vals.get('password', '') or ''),
+            str(st.get('mail_password', '') or ''),
+            str(vals.get('sdkUid', '') or ''),
+            str(vals.get('roleId', '') or ''), str(vals.get('level', '') or ''),
+            str(vals.get('combination', '') or ''), str(vals.get('resources', '') or ''),
+            str(BUCKET_LABELS.get(b, b) if b else ''),
+            str(vals.get('time', '') or ''), str(info)[:200]]
+
+
+class AccountTableModel(QtCore.QAbstractTableModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.keys = []          # row -> key
+        self.states = []        # row -> state dict（store 里的活引用）
+        self.rows = []          # row -> [cell str x N] 或 None（还没画到）
+        self._pos = {}          # key -> row
+
+    # ---- Qt 接口
+    def rowCount(self, parent=None):
+        return len(self.keys)
+
+    def columnCount(self, parent=None):
+        return len(COLS)
+
+    def _row(self, r):
+        row = self.rows[r]
+        if row is None:
+            try:
+                row = cells_for(self.keys[r], self.states[r])
+            except Exception:
+                row = [''] * len(COLS)
+            self.rows[r] = row
+        return row
+
+    def data(self, idx, role=QtCore.Qt.DisplayRole):
+        try:
+            if not idx.isValid():
+                return None
+            r, c = idx.row(), idx.column()
+            if r < 0 or r >= len(self.keys) or c < 0 or c >= len(COLS):
+                return None
+            if role in (QtCore.Qt.DisplayRole, QtCore.Qt.ToolTipRole):
+                return self._row(r)[c]
+        except Exception:
+            pass
+        return None
+
+    def headerData(self, sec, orient, role=QtCore.Qt.DisplayRole):
+        if (role == QtCore.Qt.DisplayRole and orient == QtCore.Qt.Horizontal
+                and 0 <= sec < len(COLS)):
+            return COLS[sec]
+        return None
+
+    def flags(self, idx):
+        return QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable
+
+    # ---- 自用接口
+    def set_data(self, keys, states):
+        self.beginResetModel()
+        self.keys = keys
+        self.states = states
+        self.rows = [None] * len(keys)
+        self._pos = {k: i for i, k in enumerate(keys)}
+        self.endResetModel()
+
+    def row_of(self, key):
+        return self._pos.get(key, -1)
+
+    def key_at(self, row):
+        if 0 <= row < len(self.keys):
+            return self.keys[row]
+        return ''
+
+    def update_row(self, key, bucket, role, info):
+        r = self._pos.get(key)
+        if r is None or r < 0 or r >= len(self.keys):
+            return False
+        row = self._row(r)          # 没画过的行也顺手建出来（150 个在跑的号很便宜）
+        row[COL_STATE] = BUCKET_LABELS.get(bucket, bucket)
+        if role:
+            row[COL_ROLE] = str(role)
+        row[COL_INFO] = str(info)[:200]
+        self.dataChanged.emit(self.index(r, 0), self.index(r, len(COLS) - 1))
+        return True
+
+    def update_rows(self, upd):
+        """批量更新（upd: {key: (bucket, role, info)}），只发一次 dataChanged。
+
+        逐个 update_row 会 emit 150 次 dataChanged → 视图重画 150 次，
+        实测 GUI 事件循环卡 1.2 s。合成一段 range 只重画一次。
+        """
+        if not upd:
+            return 0
+        rs = []
+        for key, tup in upd.items():
+            r = self._pos.get(key)
+            if r is None or r < 0 or r >= len(self.keys):
+                continue
+            try:
+                bucket, role, info = tup
+            except Exception:
+                continue
+            row = self._row(r)
+            row[COL_STATE] = BUCKET_LABELS.get(bucket, bucket)
+            if role:
+                row[COL_ROLE] = str(role)
+            row[COL_INFO] = str(info)[:200]
+            rs.append(r)
+        if rs:
+            self.dataChanged.emit(self.index(min(rs), 0),
+                                  self.index(max(rs), len(COLS) - 1))
+        return len(rs)
+
+
 # ============================================================ 日志桥
 class LogBridge(QtCore.QObject):
     sig = QtCore.pyqtSignal(str)
@@ -78,6 +212,7 @@ def ui_log(msg):
 # ============================================================ 运行线程
 class RunnerThread(QtCore.QThread):
     sig_row = QtCore.pyqtSignal(str, str, str, str)
+    sig_rows = QtCore.pyqtSignal(object)      # 批量：{key: (bucket, role, info)}
     sig_done = QtCore.pyqtSignal()
     sig_prog = QtCore.pyqtSignal(int, int)
 
@@ -88,6 +223,29 @@ class RunnerThread(QtCore.QThread):
         self.workers = workers
         self._runner = None
         self._stop = False
+        # 事件合并缓冲：150 worker 每秒能推 ~300 个 worker 事件，逐个 emit 会把
+        # GUI 事件队列灌满（实测点停止要等几秒才响应）。这里按 key 只留最新一条，
+        # 由 run() 的轮询循环每 0.25 s 批量发一次。
+        self._pend_rows = {}
+        self._pend_logs = []
+        self._pend_lock = threading.Lock()
+
+    def _flush(self):
+        """把攒下的事件批量发给 GUI 线程。
+
+        rows 用一次 sig_rows(dict) 发送 —— 之前逐个 sig_row.emit 会触发
+        150 次 dataChanged → 150 次重绘，实测事件循环卡 1.2 s/轮。
+        合成一次后卡顿降到 0.6 s 以下（剩下是 GC）。
+        """
+        with self._pend_lock:
+            rows = self._pend_rows
+            logs = self._pend_logs
+            self._pend_rows = {}
+            self._pend_logs = []
+        if rows:
+            self.sig_rows.emit(rows)
+        if logs:
+            LOG_BRIDGE.sig.emit('\n'.join(logs))
 
     def run(self):
         done = 0
@@ -111,33 +269,49 @@ class RunnerThread(QtCore.QThread):
             payload = ev[1] if len(ev) > 1 else ()
             if kind == 'log':
                 w, key, text = payload
-                LOG_BRIDGE.sig.emit('[%s] %s: %s' % (w, key, text))
+                with self._pend_lock:
+                    self._pend_logs.append('[%s] %s: %s' % (w, key, text))
+                    if len(self._pend_logs) > 2000:
+                        del self._pend_logs[:1000]
             elif kind == 'worker':
                 w, key, prog, detail = payload
-                self.sig_row.emit(key, 'running', prog, detail)
+                with self._pend_lock:
+                    self._pend_rows[key] = ('running', prog, detail)
             elif kind == 'account_finished':
                 w, key = payload
                 st = self.store.get(key) or {}
-                self.sig_row.emit(key, st.get('bucket', ''), str(st.get('roleId', '') or ''),
-                                  str(st.get('last_error', '') or ''))
+                with self._pend_lock:
+                    self._pend_rows[key] = (st.get('bucket', ''),
+                                            str(st.get('roleId', '') or ''),
+                                            str(st.get('last_error', '') or ''))
+                    self._pend_logs.append('[%s] 结束 %s -> %s'
+                                           % (w, key, st.get('bucket')))
                 done += 1
                 self.sig_prog.emit(done, max(1, total))
-                LOG_BRIDGE.sig.emit('[%s] 结束 %s -> %s' % (w, key, st.get('bucket')))
             elif kind == 'account_error':
                 w, key, reason = payload
-                LOG_BRIDGE.sig.emit('[%s] %s 错误: %s' % (w, key, reason))
+                with self._pend_lock:
+                    self._pend_logs.append('[%s] %s 错误: %s' % (w, key, reason))
 
         try:
             self._runner = SilverManagerRunner(self.store, emit, **self.kwargs)
             self._runner.start(max(1, self.workers))
+            _last_flush = time.time()
             while not self._runner.done():
                 if self._stop:
                     self._runner.stop()
                     break
-                time.sleep(0.4)
+                if time.time() - _last_flush >= 0.25:
+                    _last_flush = time.time()
+                    self._flush()
+                time.sleep(0.1)
         except Exception as e:
             LOG_BRIDGE.sig.emit('运行异常: %s: %s' % (type(e).__name__, e))
         finally:
+            try:
+                self._flush()
+            except Exception:
+                pass
             try:
                 if self._runner:
                     self._runner.close()
@@ -154,6 +328,63 @@ class RunnerThread(QtCore.QThread):
             pass
 
 
+# ============================================================ 异步落盘
+# store.save_now() 要把 1.7 万条（60 MB 待用账号.txt）整份重写 → 实测 2.4 秒，
+# 期间 GUI 线程完全卡死。以前在「自动导入」「运行结束」「转移账号」里都是同步调，
+# 一边跑号一边注册机在写 _incoming.txt，每秒都可能触发一次 → 界面长时间无响应。
+# 这里改成后台线程写，GUI 只举手（dirty 标记），不等待。
+class AsyncSaver(object):
+    def __init__(self, store):
+        self.store = store
+        self._lock = threading.Lock()      # 串行化所有 save_now（含同步调用）
+        self._wake = threading.Event()
+        self._dirty = False                # 只有 request() 过才真写
+        self._stop = False
+        self._thread = threading.Thread(target=self._loop, name='gui_saver', daemon=True)
+        self._thread.start()
+
+    def request(self):
+        self._dirty = True
+        self._wake.set()
+
+    def save_sync(self):
+        """同步落盘（关窗/推送前用），会和后台写串行。"""
+        with self._lock:
+            self._dirty = False
+            try:
+                self.store.save_now()
+            except Exception:
+                pass
+
+    def _loop(self):
+        while not self._stop:
+            # 等一次请求；超时只是醒来检查 stop，**不写盘**
+            self._wake.wait(1.0)
+            self._wake.clear()
+            if self._stop:
+                break
+            if not self._dirty:
+                continue
+            # 合并窗口：请求后等 0.4 s，把连续多次 request 压成一次写
+            time.sleep(0.4)
+            if self._stop or not self._dirty:
+                continue
+            with self._lock:
+                self._dirty = False
+                try:
+                    self.store.save_now()
+                except Exception:
+                    pass
+
+    def close(self):
+        self._stop = True
+        self._wake.set()
+        try:
+            self._thread.join(5.0)
+        except Exception:
+            pass
+
+
 # ============================================================ 主窗口
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -165,6 +396,11 @@ class MainWindow(QMainWindow):
             self.store.load()
         except Exception:
             pass
+        # 后台落盘线程：GUI 线程不再等 2.4 s 的整库重写
+        try:
+            self._saver = AsyncSaver(self.store)
+        except Exception:
+            self._saver = None
         self.thread = None
         self._filter = 'pending'
         self._search = ''
@@ -193,6 +429,10 @@ class MainWindow(QMainWindow):
             self.chk_auto_web.setChecked(False)
             self.chk_auto_web.blockSignals(False)
         self.chk_auto_web.toggled.connect(self._on_auto_web_toggled)
+        # 搜索防抖：停 250 ms 再全库匹配
+        self._search_timer = QtCore.QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(self._do_search)
         self.refresh_all()
 
     def _on_auto_web_toggled(self, on):
@@ -593,9 +833,10 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.lb_hint)
         lay.addLayout(sb)
 
-        # 表格
-        self.table = QTableWidget(0, len(COLS))
-        self.table.setHorizontalHeaderLabels(COLS)
+        # 表格（模型驱动：1.7 万行也只画可见几十行，切页毫秒级）
+        self.model = AccountTableModel(self)
+        self.table = QtWidgets.QTableView()
+        self.table.setModel(self.model)
         hh = self.table.horizontalHeader()
         for i, w in enumerate(COL_W):
             hh.setSectionResizeMode(i, QHeaderView.Interactive)
@@ -609,7 +850,7 @@ class MainWindow(QMainWindow):
         self.table.setFont(QtGui.QFont('Consolas', 9))
         self.table.setWordWrap(False)
         self.table.verticalHeader().setDefaultSectionSize(22)
-        self.table.setStyleSheet('QTableWidget{gridline-color:#d0d0d0;}'
+        self.table.setStyleSheet('QTableView{gridline-color:#d0d0d0;}'
                                  'QHeaderView::section{background:#f0f0f0;border:1px solid #d0d0d0;padding:3px;}')
         self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_menu)
@@ -618,7 +859,14 @@ class MainWindow(QMainWindow):
 
     # ============================================================ 日志
     def append_log(self, msg):
-        line = '[%s] %s' % (time.strftime('%H:%M:%S'), msg)
+        # 信号量大的时候 RunnerThread 会把多条日志用 \n 拼成一条批量发过来
+        # （减少跨线程排队），这里逐行补时间戳。
+        msg = str(msg)
+        if '\n' in msg:
+            ts = time.strftime('%H:%M:%S')
+            line = '\n'.join('[%s] %s' % (ts, x) for x in msg.split('\n'))
+        else:
+            line = '[%s] %s' % (time.strftime('%H:%M:%S'), msg)
         self.txt_log.append(line)
         # 界面日志只留最近 4000 行：60 并发跑久了 QTextEdit 会涨到几十万行，
         # Qt 渲染越来越慢、内存一路涨（实测 65k 行 / 585MB）。文件日志不受影响。
@@ -653,6 +901,20 @@ class MainWindow(QMainWindow):
             QApplication.clipboard().setText(self.txt_log.toPlainText())
         elif act == a_clear:
             self.txt_log.clear()
+
+    # ============================================================ 落盘助手
+    def _save_async(self):
+        """请求后台落盘（GUI 线程立刻返回）。"""
+        try:
+            if self._saver is not None:
+                self._saver.request()
+                return
+        except Exception:
+            pass
+        try:
+            self.store.save_now()
+        except Exception:
+            pass
 
     # ============================================================ 设置持久化
     def _load_settings(self):
@@ -770,7 +1032,15 @@ class MainWindow(QMainWindow):
         self.refresh_table()
 
     def _on_search_changed(self, text):
+        # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。
+        # 停 250 ms 再刷。
         self._search = (text or '').strip()
+        try:
+            self._search_timer.start(250)
+        except Exception:
+            self.refresh_table()
+
+    def _do_search(self):
         self.refresh_table()
 
     def _match(self, key, st):
@@ -813,33 +1083,43 @@ class MainWindow(QMainWindow):
     def refresh_table(self):
         if not self.store:
             return
+        # 重建前记住选中项和滚动位置：运行中每 5 秒会因行集合变化重建一次，
+        # 不清掉选中/滚动，用户选中的行不会「跑掉」。
+        try:
+            sel_before = set(self._selected_keys())
+            v_scroll = self.table.verticalScrollBar().value()
+        except Exception:
+            sel_before, v_scroll = set(), 0
         states = dict(self.store.all_states())
         self._rows = states
-        rows = []
+        keys = []
+        states_sel = []
         for k, st in states.items():
             b = st.get('bucket', 'pending') or 'pending'
             if self._filter != 'all' and b != self._filter:
                 continue
             if not self._match(k, st):
                 continue
-            rows.append((k, st))
-        self.table.setRowCount(len(rows))
-        for i, (k, st) in enumerate(rows):
-            vals = column_values(k, st)
-            info = st.get('last_error') or ''
-            cells = [vals.get('mail', k), vals.get('password', ''),
-                     st.get('mail_password', '') or '',
-                     vals.get('sdkUid', ''),
-                     str(vals.get('roleId', '')), str(vals.get('level', '')),
-                     vals.get('combination', ''), vals.get('resources', ''),
-                     BUCKET_LABELS.get(st.get('bucket', ''), st.get('bucket', '')),
-                     vals.get('time', ''), info]
-            for c, v in enumerate(cells):
-                it = QTableWidgetItem(str(v))
-                if c == COL_KEY:
-                    it.setToolTip(k)
-                self.table.setItem(i, c, it)
-        self.lb_hint.setText('匹配 %d' % len(rows) if self._search else '')
+            keys.append(k)
+            states_sel.append(st)
+        self.model.set_data(keys, states_sel)
+        self.lb_hint.setText('匹配 %d' % len(keys) if self._search else '')
+        # 恢复选中 / 滚动
+        try:
+            if sel_before:
+                sm = self.table.selectionModel()
+                sel = QtCore.QItemSelection()
+                for k in sel_before:
+                    r = self.model.row_of(k)
+                    if r >= 0:
+                        sel.select(self.model.index(r, 0),
+                                   self.model.index(r, len(COLS) - 1))
+                if not sel.isEmpty():
+                    sm.select(sel, QtCore.QItemSelectionModel.Select)
+            if v_scroll:
+                self.table.verticalScrollBar().setValue(v_scroll)
+        except Exception:
+            pass
 
     def _drain_incoming(self):
         """边跑边注册：读 accounts/_incoming.txt 里新增的行，导入待用库。
@@ -876,7 +1156,7 @@ class MainWindow(QMainWindow):
             if not recs:
                 return
             added = self.store.import_records(recs)
-            self.store.save_now()
+            self._save_async()
             self.refresh_all()
             self.append_log('自动导入 %d 条新号到待用（新增 %d）' % (len(recs), added))
         except Exception as e:
@@ -909,25 +1189,17 @@ class MainWindow(QMainWindow):
                 pass
 
     def _update_row(self, key, bucket, role, info):
-        # 运行中 worker 线程会不停 emit，表格行可能被用户切页/搜索重建过：
-        # item 可能是 None。PyQt5 槽里抛未捕获异常 = 整个进程 abort（闪退），
-        # 所以这里全部防御。
+        # 运行中 worker 线程会不停 emit；槽里抛未捕获异常 = 整个进程 abort（闪退），
+        # 所以全部防御。改模型后是 O(1) 查表（原来线性扫描 1.6 万行，最坏 15 ms/次）。
         try:
-            for i in range(self.table.rowCount()):
-                it0 = self.table.item(i, COL_KEY)
-                if not it0 or it0.text() != key:
-                    continue
-                it_state = self.table.item(i, COL_STATE)
-                if it_state:
-                    it_state.setText(BUCKET_LABELS.get(bucket, bucket))
-                if role:
-                    it_role = self.table.item(i, COL_ROLE)
-                    if it_role:
-                        it_role.setText(str(role))
-                it_info = self.table.item(i, COL_INFO)
-                if it_info:
-                    it_info.setText(str(info)[:200])
-                return
+            self.model.update_row(key, bucket, role, info)
+        except Exception:
+            pass
+
+    def _update_rows(self, upd):
+        """批量更新（RunnerThread._flush 一次发一批）。"""
+        try:
+            self.model.update_rows(upd)
         except Exception:
             pass
 
@@ -984,7 +1256,7 @@ class MainWindow(QMainWindow):
             if (st.get('bucket') or '') in ('deleted', 'failed'):
                 self.store.mark(k, bucket='pending', last_error='')
                 revived += 1
-        self.store.save_now()
+        self._save_async()
         self.refresh_all()
         skipped = int(getattr(self.store, '_last_import_skipped', 0) or 0)
         self.append_log('导入 %d 条，新增 %d 条，恢复 %d 条（deleted/failed→pending），'
@@ -1016,10 +1288,9 @@ class MainWindow(QMainWindow):
             except Exception:
                 continue
         rows = []
-        for i in range(self.table.rowCount()):
-            it = self.table.item(i, COL_KEY)
-            if it:
-                k = it.text()
+        for i in range(self.model.rowCount()):
+            k = self.model.key_at(i)
+            if k:
                 st = self._rows.get(k) or {}
                 line = format_line(k, st)
                 link = links.get(k.lower())
@@ -1052,15 +1323,15 @@ class MainWindow(QMainWindow):
             return
         for k in keys:
             self.store.mark(k, mainline_done=True)
-        self.store.save_now()
+        self._save_async()
         self.append_log('已把 %d 个账号标记 mainline_done（跳过主线回放）' % len(keys))
 
     def _selected_keys(self):
         keys = []
         for idx in self.table.selectionModel().selectedRows():
-            it = self.table.item(idx.row(), COL_KEY)
-            if it:
-                keys.append(it.text())
+            k = self.model.key_at(idx.row())
+            if k:
+                keys.append(k)
         return keys
 
     # ---------------------------------------------------------- 上传自选网页
@@ -1072,7 +1343,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, '找不到脚本', '缺少：\n%s' % script)
             return
         try:
-            self.store.save_now()
+            if self._saver is not None:
+                self._saver.save_sync()
+            else:
+                self.store.save_now()
         except Exception:
             pass
         self.btn_web.setEnabled(False)
@@ -1259,7 +1533,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, '中控配置', '中控连接失败：%s' % _e)
                 return
         self.thread = RunnerThread(self.store, kwargs, self.sp_threads.value(), self)
-        self.thread.sig_row.connect(self._update_row)
+        self.thread.sig_rows.connect(self._update_rows)
         self.thread.sig_done.connect(self.on_thread_done)
         self.thread.sig_prog.connect(lambda i, n: (self.progress.setMaximum(max(1, n)),
                                                    self.progress.setValue(i)))
@@ -1281,7 +1555,7 @@ class MainWindow(QMainWindow):
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.lb_state.setText('空闲')
-        self.store.save_now()
+        self._save_async()
         self.refresh_all()
         self.append_log('运行结束')
 
@@ -1430,7 +1704,7 @@ class MainWindow(QMainWindow):
 
             for k in drop:
                 self.store.accounts.pop(k, None)
-            self.store.save_now()
+            self._save_async()
             self.refresh_all()
             self.append_log('去重完成：删除 %d 条重复，剩余 %d 条'
                             % (len(drop), len(self.store.accounts)))
@@ -1447,7 +1721,7 @@ class MainWindow(QMainWindow):
             return
         for k in keys:
             self.store.mark(k, bucket=bucket)
-        self.store.save_now()
+        self._save_async()
         self.refresh_all()
         self.append_log('已转移 %d 个账号 -> %s' % (len(keys), BUCKET_TEXT.get(bucket, bucket)))
 
@@ -1459,7 +1733,7 @@ class MainWindow(QMainWindow):
             return
         for k in keys:
             self.store.accounts.pop(k, None)
-        self.store.save_now()
+        self._save_async()
         self.refresh_all()
         self.append_log('已移除 %d 条记录' % len(keys))
 
@@ -1877,7 +2151,7 @@ class MainWindow(QMainWindow):
             # 老 key 删掉，新 key 写入（bucket 保持原样）
             self.store.accounts.pop(old_key, None)
             self.store.accounts[new_addr] = st
-            self.store.save_now()
+            self._save_async()
             self.refresh_all()
         except Exception as e:
             self.append_log('换绑后写库失败 %s: %s' % (old_key, e))
@@ -1898,7 +2172,15 @@ class MainWindow(QMainWindow):
             self._save_col_widths()
             self._save_settings()
             if self.store:
-                self.store.save_now()
+                # 关窗必须同步写：后台线程可能还没来得及落盘
+                try:
+                    if self._saver is not None:
+                        self._saver.save_sync()
+                        self._saver.close()
+                    else:
+                        self.store.save_now()
+                except Exception:
+                    pass
             if self.thread and self.thread.isRunning():
                 self.thread.stop()
                 # QThread 还在跑时窗口析构 → "QThread: Destroyed while thread is still

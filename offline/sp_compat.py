@@ -263,11 +263,13 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
 _flush_state = {'dirty': False, 'thread': None, 'lock': threading.Lock()}
 _FLUSH_INTERVAL = 5.0
 _flush_target = {'store': None}
+_flush_wake = threading.Event()
 
 
 def _flush_loop():
     while True:
-        time.sleep(_FLUSH_INTERVAL)
+        _flush_wake.wait(_FLUSH_INTERVAL)
+        _flush_wake.clear()
         try:
             st = _flush_target.get('store')
             if st is not None and _flush_state['dirty']:
@@ -299,6 +301,74 @@ def _mark(self, key, **fields):
             except Exception:
                 pass
     return n
+
+
+# ---------------------------------------------------------------- 4a) 落盘提速：行文本缓存
+#
+# save_now() 每次把 1.7 万条（63 MB）整份重写：实测 2.5~4.5 s，
+#   · 2.1 s 是 _to_line() 格式化（35 列 join + 7 个 dict/list 字段 json.dumps）
+#   · 0.24 s 是写盘
+# 而 mark() 一次只改 1~几行 → 99% 的行文本和上次完全一样。
+# 这个缓存按「账号 key」+ 列值快照判断行有没有变，只重算变了的行，
+# 其余直接取上次的字符串。
+#
+# 注意：不能按 id(state) 缓存 —— save_now 在做 dictcomp 时对每条记录做了
+# `dict(v)` 浅拷贝（反汇编 <dictcomp> 里有 dict(v)），每次 save 都是新对象、
+# id 全变 → 缓存 100% miss。按 key 缓存才对。
+_wc_cache = {}                 # key -> (sig_tuple, line_text)
+_wc_lock = threading.Lock()
+_WC_SCALAR = (str, int, float, bool, type(None))
+
+
+def _row_sig(st):
+    """取一行 35 列的当前值快照（用于判断有没有变）。"""
+    return tuple(st.get(c) for c in sp_store.STORE_COLUMNS)
+
+
+def _same_cols(new, old):
+    for a, b in zip(new, old):
+        if a is b:
+            continue
+        if type(a) in _WC_SCALAR and a == b:
+            continue
+        return False
+    return True
+
+
+def _write_all_cached(self, states):
+    """等价于 sp_store.SilverAccountStore._write_all，但按 key 缓存行文本。"""
+    try:
+        by = {b: [] for b in self.files}
+        for key, st in states.items():
+            if st.get('_center'):
+                continue
+            by.setdefault(sp_store._bucket_of(st), []).append((key, st))
+
+        for b, f in self.files.items():
+            rows = by.get(b, [])
+            out = []
+            for key, st in rows:
+                sig = _row_sig(st)
+                ent = _wc_cache.get(key)
+                if ent is not None and _same_cols(sig, ent[0]):
+                    out.append(ent[1])
+                    continue
+                text = sp_store._to_line(st)
+                _wc_cache[key] = (sig, text)
+                out.append(text)
+            self._atomic_write(f, ('\n'.join(out) + '\n') if out else '')
+
+        # 清掉已不在库里的 key（防止缓存无限涨）
+        if len(_wc_cache) > len(states) + 5000:
+            for k in list(_wc_cache):
+                if k not in states:
+                    _wc_cache.pop(k, None)
+    except Exception:
+        # 缓存路径出任何问题都退回原实现，绝不因为提速丢数据
+        return _orig_write_all(self, states)
+
+
+_orig_write_all = sp_store.SilverAccountStore._write_all
 
 
 # ---------------------------------------------------------------- 4b) 导入去重
@@ -547,6 +617,7 @@ def install():
     sp_store._bucket_of = _bucket_of
     sp_store.SilverAccountStore.mark = _mark
     sp_store.SilverAccountStore.import_records = _import_records
+    sp_store.SilverAccountStore._write_all = _write_all_cached
     # sn_login: 旧签名 get_tokens（3元组）+ 新签名 get_tokens_ex（4元组）
     sn_login.get_tokens = get_tokens_fast_fail
     if _orig_get_tokens_ex is not None:
