@@ -333,10 +333,11 @@ class RunnerThread(QtCore.QThread):
 # 期间 GUI 线程完全卡死。以前在「自动导入」「运行结束」「转移账号」里都是同步调，
 # 一边跑号一边注册机在写 _incoming.txt，每秒都可能触发一次 → 界面长时间无响应。
 # 这里改成后台线程写，GUI 只举手（dirty 标记），不等待。
+# 串行化不在这里做：sp_compat 给 save_now() 加了全局锁（GUI 的 saver 和
+# sp_compat 的 sp_flush 都会调它）。
 class AsyncSaver(object):
     def __init__(self, store):
         self.store = store
-        self._lock = threading.Lock()      # 串行化所有 save_now（含同步调用）
         self._wake = threading.Event()
         self._dirty = False                # 只有 request() 过才真写
         self._stop = False
@@ -348,13 +349,12 @@ class AsyncSaver(object):
         self._wake.set()
 
     def save_sync(self):
-        """同步落盘（关窗/推送前用），会和后台写串行。"""
-        with self._lock:
-            self._dirty = False
-            try:
-                self.store.save_now()
-            except Exception:
-                pass
+        """同步落盘（关窗/推送前用）。"""
+        self._dirty = False
+        try:
+            self.store.save_now()
+        except Exception:
+            pass
 
     def _loop(self):
         while not self._stop:
@@ -369,12 +369,11 @@ class AsyncSaver(object):
             time.sleep(0.4)
             if self._stop or not self._dirty:
                 continue
-            with self._lock:
-                self._dirty = False
-                try:
-                    self.store.save_now()
-                except Exception:
-                    pass
+            self._dirty = False
+            try:
+                self.store.save_now()
+            except Exception:
+                pass
 
     def close(self):
         self._stop = True

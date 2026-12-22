@@ -287,6 +287,19 @@ def _ensure_flusher(store):
         t.start()
 
 
+# 落盘全局串行锁：GUI 的 AsyncSaver 和这里的 sp_flush 是两个线程，
+# save_now() 只在取快照时持锁、写文件在锁外 → 两个线程会同时写同一批 txt
+# （各自写各自的 tmp 再 os.replace），撞在一起会留下 60 MB 的 .tmp 孤儿文件、
+# 还可能互相覆盖。所有 save_now 都过这一道锁。
+_save_serial = threading.Lock()
+_orig_save_now = sp_store.SilverAccountStore.save_now
+
+
+def _save_now_serial(self):
+    with _save_serial:
+        return _orig_save_now(self)
+
+
 def _mark(self, key, **fields):
     b = fields.get('bucket')
     if b == 'pending' and _is_fatal_login_error(fields.get('last_error') or ''):
@@ -618,6 +631,7 @@ def install():
     sp_store.SilverAccountStore.mark = _mark
     sp_store.SilverAccountStore.import_records = _import_records
     sp_store.SilverAccountStore._write_all = _write_all_cached
+    sp_store.SilverAccountStore.save_now = _save_now_serial
     # sn_login: 旧签名 get_tokens（3元组）+ 新签名 get_tokens_ex（4元组）
     sn_login.get_tokens = get_tokens_fast_fail
     if _orig_get_tokens_ex is not None:
