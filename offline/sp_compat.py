@@ -1,0 +1,939 @@
+# -*- coding: utf-8 -*-
+"""兼容补丁：修正作者新版协议层的四类问题（不改 core 里的 pyc）。
+
+1) `_from_line` 把布尔字段读成字符串：
+   写盘 `str(False)` → 'False'，读回是 str，`bool('False')` 还是 True。
+   runner 用它当 `skip_mainline`：主线没跑完退回待用的号，下次会被当成
+   已跳过主线，主线永远不补，等级卡 8 级以下反复 pending。
+
+2) `_bucket_of` 对 `bucket='running'` 没有对应文件：
+   BUCKET_FILES 只有 unregistered/pending/complete/failed/deleted，
+   running 回退时没 sdkUid/roleId 会写进「未注册账号.txt」，
+   重载后变 unregistered，下次又被当成新号去注册。运行中关窗/强杀最明显。
+
+3) 死号（safeLogin code=40 账号不存在 / 45 密码错误）拖死整个队列：
+   get_tokens 默认 attempts=3 × base_delay=4s，sp_flow.login 外层再重试
+   timeout_tries=15 次 × sleep 2s —— 一个死号卡 3 分钟以上，20 线程全被
+   「登录: 获取 token 并建立会话」占满，看起来像协议挂了。
+   这里把 get_tokens 对 40/45 改成立即抛（不重试），login 对这两类错误
+   不再重试 15 次。
+
+4) 死号跑完还是回 pending，下一轮又被捡起来 → 永远在队列里打转：
+   runner 的「同号重试 2 次」走的是 mark(bucket='pending')，不区分错误类型。
+   这里在 store.mark 上拦一道：bucket='pending' 但 last_error 是 40/45
+   这类「号本身有问题」的，直接改成 bucket='failed'，一次性出队。
+
+5) 代理失效导致整晚一个号都没跑：
+   代理连不上时 sn_login 报的是「safeLogin 连续 N 次被服务端断开
+   (RemoteDisconnected)」，错误文本里没有 proxy 字样，原逻辑认不出来，
+   于是每个号都卡在登录失败 → 全部回 pending。现在只要带了代理且失败，
+   就立刻降级直连（proxy=None）重试；直连拿到 token 就继续跑。
+
+用法：在 import sp_store 之后 `import sp_compat`（模块导入时自动安装）。
+"""
+import time
+import threading
+import os
+
+import sp_store
+import sn_login
+import sn_probe_msgid
+import sp_flow
+import sp_runtime
+
+BOOL_FIELDS = ('mainline_done', 'password_lost', 'statistics_verified')
+_orig_from_line = sp_store._from_line
+_orig_bucket_of = sp_store._bucket_of
+_orig_mark = sp_store.SilverAccountStore.mark
+
+# ---------------------------------------------------------------- 1/2) store
+
+
+def _from_line(line):
+    st = _orig_from_line(line)
+    for k in BOOL_FIELDS:
+        v = st.get(k)
+        if isinstance(v, str):
+            if v == 'True':
+                st[k] = True
+            elif v == 'False':
+                st[k] = False
+    return st
+
+
+def _bucket_of(state):
+    if (state or {}).get('bucket') == 'running':
+        return 'pending'
+    return _orig_bucket_of(state)
+
+
+# ---------------------------------------------------------------- 3) 死号快失败
+
+FATAL_MARKERS = (
+    'code=40', 'ACCOUNT_NOT_EXIST',
+    'code=45', 'ACCOUNT_OR_PASSWORD_IS_INCORRECT',
+    'code=46',
+    'code=1063',
+    # 新版（12-18）sp_flow.login 自己把 45/46/1063 转成了中文 FlowError：
+    '账号或密码错误', '密码错误（账号或密码错误）',
+    '登录受限', 'PASSPORT_APP_ACCOUNT_BANNED',
+)
+
+# 代理失效（连不上 / 被拒 / SOCKS 握手失败 / 隧道建不起来）
+PROXY_MARKERS = ('proxy', 'proxyerror', 'socks', 'tunnel connection', '10061', '10060',
+                 '407', '连接失败', 'generalproxyerror', 'proxyconnectionerror')
+
+_orig_get_tokens = sn_login.get_tokens
+_orig_get_tokens_ex = getattr(sn_login, 'get_tokens_ex', None)
+_orig_login = sp_flow.login
+
+
+def _is_fatal_login_error(exc):
+    return any(m in str(exc) for m in FATAL_MARKERS)
+
+
+def _is_proxy_error(exc):
+    s = str(exc).lower()
+    return any(m in s for m in PROXY_MARKERS)
+
+
+def _log(msg):
+    try:
+        print('[sp_compat] %s' % msg, flush=True)
+    except Exception:
+        pass
+
+
+_gt_inner_sig = None
+
+
+def _gt_kwargs(udid, attempts, base_delay, proxy, device_profile):
+    """按 get_tokens_ex 真实签名过滤 kwargs（旧核心没 device_profile）。"""
+    global _gt_inner_sig
+    if _gt_inner_sig is None:
+        try:
+            import inspect
+            _gt_inner_sig = inspect.signature(_orig_get_tokens_ex)
+        except Exception:
+            _gt_inner_sig = False
+    kw = dict(udid=udid, attempts=attempts, base_delay=base_delay, proxy=proxy)
+    if _gt_inner_sig and 'device_profile' in _gt_inner_sig.parameters:
+        kw['device_profile'] = device_profile
+    return kw
+
+
+def get_tokens_ex_fast_fail(account, password, udid=None, attempts=3, base_delay=4.0,
+                            proxy=None, device_profile=None):
+    """新版（12-18）的 get_tokens_ex —— 返回 (ct, ht, sdk, expire_ms)。
+
+    新增 device_profile（每账号设备指纹 JSON），原样透传（旧核心不认就剔除）。
+    code=40/45 的号不重试；代理抖动时同条代理再试 2 次，3 次都失败才降级直连。
+    """
+    try:
+        return _orig_get_tokens_ex(account, password,
+                                   **_gt_kwargs(udid, 1, 0, proxy, device_profile))
+    except sn_login.LoginError as e:
+        if _is_fatal_login_error(e):
+            raise
+        if proxy is not None:
+            for _try in range(2):
+                time.sleep(1.0)
+                try:
+                    return _orig_get_tokens_ex(
+                        account, password,
+                        **_gt_kwargs(udid, 1, 0, proxy, device_profile))
+                except sn_login.LoginError as e2:
+                    if _is_fatal_login_error(e2):
+                        raise
+                    e = e2
+            _log('代理 %s 连续 3 次失败，降级直连：%s' % (
+                (proxy.get('host') if isinstance(proxy, dict) else proxy),
+                str(e)[:60]))
+            try:
+                return _orig_get_tokens_ex(
+                    account, password,
+                    **_gt_kwargs(udid, 1, 0, None, device_profile))
+            except sn_login.LoginError as e3:
+                if _is_fatal_login_error(e3):
+                    raise
+                return _orig_get_tokens_ex(
+                    account, password,
+                    **_gt_kwargs(udid, max(1, attempts - 1), base_delay, None, device_profile))
+        return _orig_get_tokens_ex(
+            account, password,
+            **_gt_kwargs(udid, max(1, attempts - 1), base_delay, proxy, device_profile))
+
+
+def get_tokens_fast_fail(account, password, udid=None, attempts=3, base_delay=4.0,
+                         proxy=None, device_profile=None):
+    """旧签名（3 元组）—— 内部改用 get_tokens_ex_fast_fail 取 4 元组再截断。"""
+    ct, ht, sdk, _exp = get_tokens_ex_fast_fail(
+        account, password, udid=udid, attempts=attempts,
+        base_delay=base_delay, proxy=proxy, device_profile=device_profile)
+    return ct, ht, sdk
+
+
+_log_inner_sig = None
+
+
+def _login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
+                       login_pool, udid, device_profile, on_progress):
+    """按被包住的 login 真实签名过滤 kwargs。
+
+    旧核心（12-17 / sp_flow 91397）的 login 只有
+    (account, password, timeout_tries, login_proxy, game_proxy, host, port, tokens)
+    —— 传 login_pool / udid / device_profile / on_progress 会 TypeError
+    「login() got an unexpected keyword argument 'login_pool'」，每个号都失败。
+    这里只传它接受的参数，新核心则全部透传。
+    """
+    global _log_inner_sig
+    if _log_inner_sig is None:
+        try:
+            import inspect
+            _log_inner_sig = inspect.signature(_orig_login)
+        except Exception:
+            _log_inner_sig = False
+    kw = dict(timeout_tries=1, login_proxy=login_proxy, game_proxy=game_proxy,
+              host=host, port=port, tokens=tokens)
+    extra = dict(login_pool=login_pool, udid=udid,
+                 device_profile=device_profile, on_progress=on_progress)
+    if _log_inner_sig:
+        params = _log_inner_sig.parameters
+        for k, v in extra.items():
+            if k in params:
+                kw[k] = v
+    return kw
+
+
+def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
+                    game_proxy=None, host=None, port=None, tokens=None,
+                    login_pool=None, udid=None, device_profile=None,
+                    on_progress=None):
+    """死号不进 15 次重试循环：第一次失败是 40/45 就直接抛。
+    代理抖动：同一条代理重试 3 次，3 次都失败才降级直连。
+
+    新版（12-18）新增 login_pool / udid / device_profile / on_progress，
+    全部原样透传给原版 login；旧核心不认这些参数时会自动剔除。
+    """
+    last = None
+    tries = max(1, int(timeout_tries))
+    i = 0
+    proxy_fails = 0
+    downgraded = 0
+    while i < tries:
+        i += 1
+        try:
+            return _orig_login(
+                account, password,
+                **_login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
+                                     login_pool, udid, device_profile, on_progress))
+        except Exception as e:
+            if _is_fatal_login_error(e):
+                raise
+            last = e
+            if (login_proxy is not None or game_proxy is not None) and downgraded < 2:
+                proxy_fails += 1
+                if proxy_fails < 3:
+                    # 代理抖动（时好时坏）→ 同一条再试
+                    time.sleep(1.5)
+                    tries = max(tries, i + 1)
+                    continue
+                _log('登录代理 %s 连续 %d 次失败，降级直连：%s' % (
+                    (login_proxy.get('host') if isinstance(login_proxy, dict) else login_proxy),
+                    proxy_fails, str(e)[:70]))
+                login_proxy = None
+                game_proxy = None
+                downgraded += 1
+                proxy_fails = 0
+                tries = max(tries, i + 2)
+                continue
+            time.sleep(2)
+    if last is not None:
+        raise last
+    raise sp_flow.FlowError('登录失败: 未知错误')
+
+
+# ---------------------------------------------------------------- 4) 死号出队 + 运行中定期落盘
+
+# 作者版 mark() 只改内存不写盘，save_now() 只在 run 结束/关窗时才调用：
+# 跑到一半断电/蓝屏/强杀 → 本次运行完成的所有号全部丢回 pending 重跑
+# （12-17 10:05、10:39 两次蓝屏就丢了 169 个已完成的号）。
+# 这里加一个后台落盘线程：mark 改完 bucket 置 dirty，线程每 5 秒检查一次，
+# 有变化就 save_now()。最多只丢最后 5 秒的进度，也不会写盘风暴。
+_flush_state = {'dirty': False, 'thread': None, 'lock': threading.Lock()}
+_FLUSH_INTERVAL = 5.0
+_flush_target = {'store': None}
+
+
+def _flush_loop():
+    while True:
+        time.sleep(_FLUSH_INTERVAL)
+        try:
+            st = _flush_target.get('store')
+            if st is not None and _flush_state['dirty']:
+                _flush_state['dirty'] = False
+                st.save_now()
+        except Exception:
+            pass
+
+
+def _ensure_flusher(store):
+    _flush_target['store'] = store
+    if _flush_state['thread'] is None:
+        t = threading.Thread(target=_flush_loop, name='sp_flush', daemon=True)
+        _flush_state['thread'] = t
+        t.start()
+
+
+def _mark(self, key, **fields):
+    b = fields.get('bucket')
+    if b == 'pending' and _is_fatal_login_error(fields.get('last_error') or ''):
+        fields['bucket'] = 'failed'
+    n = _orig_mark(self, key, **fields)
+    if b is not None:
+        _flush_state['dirty'] = True
+        _flush_target['store'] = self
+        if _flush_state['thread'] is None:
+            try:
+                _ensure_flusher(self)
+            except Exception:
+                pass
+    return n
+
+
+# ---------------------------------------------------------------- 4b) 导入去重
+
+# 用户一边跑号一边注册：注册机输出的 registered.txt 里可能混进已经跑过的号，
+# 重复导入会出现两种问题：
+#   1) 大小写/空格不同（ABC@x.com vs abc@x.com）→ 库里冒出两条同号的记录
+#   2) 已完成的号被重新导入 → import_records 会把密码字段覆盖，还把 bucket 冲成 pending，
+#      已经跑好的号又被打回队列重跑
+# 这里在 store 层拦一道：
+#   - 统一按 strip().lower() 做主键，已存在时只更新密码字段，不动 bucket
+#   - bucket=complete 的记录，任何 import 都不改它的 bucket
+
+_orig_import_records = sp_store.SilverAccountStore.import_records
+
+
+def _import_records(self, records):
+    recs = []
+    skipped = 0
+    for r in (records or []):
+        r = dict(r or {})
+        mail = (r.get('mail') or '').strip().lower()
+        if not mail:
+            continue
+        # 已经跑完 / 正在跑的号不再导入：一边跑一边注册时，导进来的
+        # registered.txt 常混进老号，重新导入会把 complete 冲成 pending 重跑一遍
+        st = self.get(mail)
+        if st and (st.get('bucket') or '') in ('complete', 'running'):
+            skipped += 1
+            continue
+        r['mail'] = mail
+        recs.append(r)
+    n = _orig_import_records(self, recs)
+    try:
+        self._last_import_skipped = skipped
+    except Exception:
+        pass
+    return n
+
+
+# ---------------------------------------------------------------- 5) 1 IP 1 号（代理独占）
+
+# runner 的 start() 按 worker 序号轮询分配代理（pool[i % len]），并发 <= 池子大小时
+# 每个 worker 拿到不同的代理 —— 这部分是对的。问题在失败重试：
+#   _rotate_login_proxy(current) 返回 pool[(idx+1) % len]，不检查这条代理是不是
+#   正被别的 worker 用着 → 一次代理故障重试，就可能出现两个 worker 走同一个出口 IP。
+# 这里加一张「占用表」：start 时把分配给各 worker 的代理登记为已占用，
+# 轮换时只从空闲里挑；没有空闲就原地不动（宁可重试同一条，也不撞 IP）。
+
+_lease_lock = threading.Lock()
+
+_orig_start = sp_runtime.SilverManagerRunner.start
+_orig_rotate = sp_runtime.SilverManagerRunner._rotate_login_proxy
+
+# ---------------------------------------------------------------- 6) load_actions 缓存
+#
+# 12-18 实测（并发 100 卡死）：
+#   sp_flow.run_flow 每跑一个号都调一次 load_actions()，它每次都 open()+json.load()
+#   那份 10MB 的 core/data/capture_flow_pc_latest.json（436 条动作）。
+#   1 个线程 0.13s / 20 线程并发 16s / 100 线程并发 85s（最慢单次 36s）——
+#   每个 worker 开跑前都要等 30 多秒读同一个文件，100 个线程挤在一起像卡死。
+#   修法：按 (路径, mtime, size) 缓存解析结果，只读共享（run_flow 只 get，不改 dict）。
+
+_orig_load_actions = sp_flow.load_actions
+_actions_cache = {}
+_actions_lock = threading.Lock()
+
+
+def load_actions_cached(capture=None):
+    """load_actions 的带缓存版：同一个文件只解析一次（文件改了自动重新解析）。"""
+    try:
+        if capture is None:
+            capture = _orig_load_actions.__defaults__[0]
+    except Exception:
+        capture = capture
+    try:
+        st = os.stat(capture)
+        key = (capture, st.st_mtime_ns, st.st_size)
+    except Exception:
+        return _orig_load_actions(capture)
+    hit = _actions_cache.get('k')
+    if hit == key:
+        return _actions_cache['v']
+    with _actions_lock:
+        hit = _actions_cache.get('k')
+        if hit == key:
+            return _actions_cache['v']
+        v = _orig_load_actions(capture)
+        _actions_cache['k'] = key
+        _actions_cache['v'] = v
+        return v
+
+
+def _pkey(p):
+    """代理的占用键 = 出口 IP（不是 host:port）。
+
+    48 个 yfip.top 域名只解析到 2 个 IP，按 host:port 算会把它们当 48 条不同线路，
+    并发一上去就有十几个 worker 共用一个出口 IP → 违反 1 IP 1 号。
+    """
+    try:
+        import proxy_ips
+        return proxy_ips.key_of(p)
+    except Exception:
+        if isinstance(p, dict):
+            return p.get('host') or ''
+        return str(p)
+
+
+def _lease_start(self, workers):
+    pool = list(self.login_pool or [])
+    if pool:
+        # 1 IP 1 号：先把代理池压成「每个出口 IP 一条」，否则 worker[i] 按行轮询
+        # 会拿到同一 IP 的不同端口（yfip.top 48 行只解析到 2 个 IP）
+        try:
+            import proxy_ips
+            pool = proxy_ips.filter_one_per_ip(pool)
+        except Exception:
+            seen, ded = set(), []
+            for p in pool:
+                k = _pkey(p)
+                if k in seen:
+                    continue
+                seen.add(k)
+                ded.append(p)
+            pool = ded
+        self.login_pool = pool
+        if self.game_pool:
+            try:
+                import proxy_ips
+                self.game_pool = proxy_ips.filter_one_per_ip(self.game_pool)
+            except Exception:
+                pass
+    # 用户明确要求：IP 不够不拦，超出的 worker 会分到重复代理（轮询 i % len），
+    # 至少还能跑；这里只登记占用表，不改 workers。
+    with _lease_lock:
+        used = set()
+        for i in range(max(0, int(workers))):
+            if pool:
+                used.add(_pkey(pool[i % len(pool)]))
+        self._ip_lease = used
+    return _orig_start(self, workers)
+
+
+def _lease_rotate(self, current):
+    pool = list(self.login_pool or [])
+    if not pool:
+        return current
+    cur = _pkey(current)
+    with _lease_lock:
+        used = getattr(self, '_ip_lease', None)
+        if used is None:
+            used = set()
+            self._ip_lease = used
+        try:
+            idx = pool.index(current)
+        except ValueError:
+            idx = -1
+        n = len(pool)
+        for step in range(1, n + 1):
+            cand = pool[(idx + step) % n]
+            if _pkey(cand) not in used:
+                used.discard(cur)
+                used.add(_pkey(cand))
+                return cand
+    # 池子里没有空闲的：留在当前这条（不抢别人的 IP）
+    return current
+
+
+# ---------------------------------------------------------------- 7) 共享 SSLContext（CA 只加载一次）
+#
+# 12-18 实测（100 并发 CPU 100% / 卡死）：
+#   requests 每个「新连接」都会走 HTTPAdapter.cert_verify → urllib3 建 SSLContext →
+#   load_verify_locations(certifi 240KB) 单次 1.6s CPU，而且 load_verify_locations 持 GIL。
+#   单号要建 1 次登录连接 + 1 次游戏连接（走裸 socket 不走 requests）→ 每号 ~1.6s CPU。
+#   100 线程并发：100 × 1.6s = 160s CPU 全在 GIL 上排队 → CPU 100%、界面卡死。
+#   profile 里 load_verify_locations 占单号 4.5s 的 2.36s（一半以上）。
+#   修法：进程级共享一个 SSLContext（CA 只 load 一次），并阻止 cert_verify 再把
+#   ca_certs 塞给 urllib3（否则 urllib3 又 load 一次）。
+
+_SHARED_SSL = None
+_ssl_patched = False
+_ssl_init_lock = threading.Lock()
+
+
+def _shared_ssl_context():
+    global _SHARED_SSL
+    if _SHARED_SSL is not None:
+        return _SHARED_SSL
+    with _ssl_init_lock:
+        if _SHARED_SSL is None:
+            import ssl
+            try:
+                import certifi
+                _SHARED_SSL = ssl.create_default_context(cafile=certifi.where())
+            except Exception:
+                _SHARED_SSL = ssl.create_default_context()
+    return _SHARED_SSL
+
+
+def install_ssl_cache():
+    """让所有 requests.Session 共用同一个 SSLContext（CA 只加载一次）。"""
+    global _ssl_patched
+    if _ssl_patched:
+        return
+    try:
+        from requests.adapters import HTTPAdapter
+    except Exception:
+        return
+    _orig_cert_verify = HTTPAdapter.cert_verify
+    _orig_init_pool = HTTPAdapter.init_poolmanager
+
+    def cert_verify(self, conn, url, verify, cert):
+        if url.lower().startswith('https') and verify:
+            conn.cert_reqs = 'CERT_REQUIRED'
+            # 不给 conn.ca_certs 赋值：CA 已在共享 context 里，urllib3 不会再 load
+            if cert:
+                if isinstance(cert, tuple) and len(cert) == 2:
+                    conn.cert_file, conn.key_file = cert[0], cert[1]
+                else:
+                    conn.cert_file = cert
+            return
+        return _orig_cert_verify(self, conn, url, verify, cert)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **kw):
+        kw.setdefault('ssl_context', _shared_ssl_context())
+        return _orig_init_pool(self, connections, maxsize, block, **kw)
+
+    # 走代理时 requests 走 proxy_manager_for（ProxyManager / SOCKSProxyManager），
+    # 它不经过 init_poolmanager → 没有共享 ssl_context → urllib3 每个新连接都
+    # 调 load_default_certs() 重读 Windows 证书存储（~0.5s CPU，持 GIL）。
+    # 系统代理（127.0.0.1:7890）一开，50 并发就被这条路径全卡死。
+    _orig_proxy_manager = HTTPAdapter.proxy_manager_for
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        proxy_kwargs.setdefault('ssl_context', _shared_ssl_context())
+        return _orig_proxy_manager(self, proxy, **proxy_kwargs)
+
+    HTTPAdapter.cert_verify = cert_verify
+    HTTPAdapter.init_poolmanager = init_poolmanager
+    HTTPAdapter.proxy_manager_for = proxy_manager_for
+    _ssl_patched = True
+
+
+def install():
+    sp_store._from_line = _from_line
+    sp_store._bucket_of = _bucket_of
+    sp_store.SilverAccountStore.mark = _mark
+    sp_store.SilverAccountStore.import_records = _import_records
+    # sn_login: 旧签名 get_tokens（3元组）+ 新签名 get_tokens_ex（4元组）
+    sn_login.get_tokens = get_tokens_fast_fail
+    if _orig_get_tokens_ex is not None:
+        sn_login.get_tokens_ex = get_tokens_ex_fast_fail
+    # sn_probe_msgid.Session._initialize 是 `from sn_login import get_tokens(_ex)` 的模块级引用
+    sn_probe_msgid.get_tokens = get_tokens_fast_fail
+    if hasattr(sn_probe_msgid, 'get_tokens_ex'):
+        sn_probe_msgid.get_tokens_ex = get_tokens_ex_fast_fail
+    sp_flow.login = login_fast_fail
+    sp_flow.load_actions = load_actions_cached
+    sp_runtime.SilverManagerRunner.start = _lease_start
+    sp_runtime.SilverManagerRunner._rotate_login_proxy = _lease_rotate
+    install_ssl_cache()
+    install_upload_machine()
+    install_gacha_str_fix()
+    install_retry_guard()
+
+
+# ---------------------------------------------------------------- 8) 上传带机器号 + 原编号
+#
+# 协议 runtime 的 upload 走 sp_site.build_upload_params → send_upload，
+# 参数只有 zh/mm/data/sl/day/gameid/acid/acmm —— 站点拿不到「哪台机器」「原 roleId」，
+# 页面就只有一个 HMAC 串（zh），没法回本地账本查。
+# 这里在 send_upload 外层补两个 query 参数：machine（机器号）、rid（roleId）。
+# 站点 /api/upload 已支持读 machine / rid 并存库。
+
+_upload_patched = False
+
+
+def install_upload_machine():
+    """给 sp_site.build_upload_params 的返回值补 machine / rid 两个参数。
+
+    build_upload_params(state) 内部把 roleId 做成 zh=site_id(roleId) 后就不留原文了，
+    所以这里也在 build 阶段补：rid = roleId 原文，machine = 本机机器号。
+    send_upload 的 dictcomp 只过滤 "_" 开头的键，所以 machine/rid 会原样进 query。
+    """
+    global _upload_patched
+    if _upload_patched:
+        return
+    try:
+        import sp_site
+    except Exception:
+        return
+    _orig_build = getattr(sp_site, 'build_upload_params', None)
+    if _orig_build is None:
+        return
+
+    def _my_tag():
+        mid = (os.environ.get('SILVER_MACHINE') or '').strip()
+        if mid:
+            return mid
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   'web', 'machine.txt'), encoding='utf-8') as f:
+                return (f.readline() or '').strip()
+        except Exception:
+            return ''
+
+    def build_upload_params_with_ids(state):
+        params = _orig_build(state)
+        try:
+            st = state or {}
+            rid = str(st.get('roleId') or st.get('account') or '').strip()
+            if rid:
+                params['rid'] = rid
+            mid = _my_tag()
+            if mid:
+                params['machine'] = mid
+        except Exception:
+            pass
+        return params
+
+    sp_site.build_upload_params = build_upload_params_with_ids
+
+    # 上传重试：send_upload 失败（网络抖动 / 5xx / 未确认）自动再试最多 3 次
+    _orig_send = getattr(sp_site, 'send_upload', None)
+    if _orig_send is not None:
+        def _fallback_key():
+            """API Key 兜底：环境变量 → config/gui_settings.json 的 site_api_key → 默认值。
+
+            GUI 里「边跑边推」勾了但 API Key 输入框忘了填（或旧版 GUI 没存这一项）时，
+            协议会带着空 key 去传，服务器回「sb|api_key 无效」，号全被拒。
+            这里兜一下，保证勾了边跑边推就一定带 key。
+            """
+            k = (os.environ.get('SILVER_UPLOAD_KEY') or '').strip()
+            if k:
+                return k
+            try:
+                import json as _json
+                cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   'config', 'gui_settings.json')
+                with open(cfg, encoding='utf-8') as f:
+                    k = str((_json.load(f) or {}).get('site_api_key') or '').strip()
+                if k:
+                    return k
+            except Exception:
+                pass
+            return 'sk_46772773ec59885167dfe115'   # 朋友服务器（43.129.236.113）的 api_key
+
+        def _upload_reject_text(res):
+            try:
+                return ' '.join(str(res.get(k) or '') for k in ('response_code', 'error', 'text', 'raw'))
+            except Exception:
+                return ''
+
+        def _local_upload_reject(params):
+            """本地按服务器规则预筛：0+0 单UP / 无五星直接不传，避免无效请求和重试。
+
+            返回时带上 `sb|` 前缀（服务器认的拒绝码），并且 send_upload_retry 会把它
+            当作「终态」直接返回 —— worker 拿到 confirmed=False 会进上传重试循环，
+            所以下面 send_upload_retry 里对这类结果也要快速返回、不要睡着重试。
+            """
+            try:
+                data = str((params or {}).get('data') or '')
+            except Exception:
+                return None
+            toks = []
+            for t in data.split('-'):
+                t = t.strip().upper()
+                if not t:
+                    continue
+                if t.startswith('S'):
+                    t = t[1:]
+                toks.append(t)
+            hero5 = sum(1 for t in toks if t.startswith('15'))
+            wep5 = sum(1 for t in toks if t.startswith('12'))
+            if hero5 < 1:
+                return 'sb|无五星角色，未上传'
+            if hero5 < 2 and wep5 < 1:
+                return 'sb|单UP账号，未上传'
+            return None
+
+        def send_upload_retry(endpoint, params, api_key=None):
+            """上传重试 + 终态拒绝修正。
+
+            12-21 的作者 worker 是「上传不成功就 sleep 10~20 秒再试，直到 stop_event」
+            的无限循环（只看 res['confirmed']）。所以只要确认不了，worker 就被永久占死 ——
+            昨晚 150 个 worker 就是这么卡了 4 小时（本地上传预筛判 0 五星/单UP → 服务器
+            回 sb|... → confirmed False → 无限重试）。
+
+            站点回 `sb|` 是「明确拒绝/不需要传」的终态，不是网络抖动：这里把它当成
+            confirmed=True 返回（同时保留 response_code 原文），让 worker 立刻往下走。
+            """
+            if not (api_key or '').strip():
+                api_key = _fallback_key()
+            _local = _local_upload_reject(params)
+            if _local:
+                return {'confirmed': True, 'http': 0, 'response_code': _local,
+                        'error': None, 'filtered': True}
+            last = None
+            for attempt in range(3):
+                try:
+                    res = _orig_send(endpoint, params, api_key)
+                except Exception as e:
+                    last = {'confirmed': False, 'error': str(e)[:120]}
+                    time.sleep(0.8 + attempt)
+                    continue
+                try:
+                    if res.get('confirmed'):
+                        return res
+                except Exception:
+                    pass
+                last = res
+                _txt = _upload_reject_text(res)
+                if 'sb|' in _txt or '单UP' in _txt or '无五星' in _txt or 'api_key 无效' in _txt:
+                    # 站点明确拒绝 = 终态：confirmed 置 True 让 worker 退出无限重试
+                    try:
+                        res = dict(res)
+                        res['confirmed'] = True
+                        res['rejected'] = True
+                        if not res.get('error'):
+                            res['error'] = None
+                    except Exception:
+                        pass
+                    return res
+                time.sleep(0.8 + attempt)
+            return last if last is not None else {'confirmed': False, 'error': '上传失败'}
+
+        sp_site.send_upload = send_upload_retry
+
+    _upload_patched = True
+
+
+# ---------------------------------------------------------------- 8b) 抽卡错误码 int → str
+#
+# 12-18 实测（朋友 sp_pace.py 已定位）：sp_gacha.run_gacha 在 open_shop(s, 4) 失败时
+# 会把服务端错误码（int，如 2704/2206）写进 stats['exchange_failed_code']；
+# sp_flow 的收尾重试分支对它做 `[None:80]` 切片 →
+#   TypeError: 'int' object is not subscriptable
+# 账号立刻 pending，抽完 50 抽却永远跑不到完成，每小时上千个号卡在这。
+# 修法：包一层 run_gacha，把这三个字段统一转成 str。
+
+
+def install_gacha_str_fix():
+    try:
+        import sp_gacha
+    except Exception:
+        return
+    orig = getattr(sp_gacha, 'run_gacha', None)
+    if orig is None or getattr(orig, '_str_fixed', False):
+        return
+
+    def run_gacha_safe(*a, **k):
+        stats = orig(*a, **k)
+        if isinstance(stats, dict):
+            for key in ('exchange_failed_code', 'shop_error', 'error'):
+                v = stats.get(key)
+                if v is not None and not isinstance(v, str):
+                    stats[key] = str(v)
+        return stats
+
+    run_gacha_safe._str_fixed = True
+    run_gacha_safe.__wrapped__ = orig
+    sp_gacha.run_gacha = run_gacha_safe
+
+
+# ---------------------------------------------------------------- 9) 兑换码 / 邮件
+# 无限 relogin 循环 → 「续期」卡死
+#
+# 作者的 run_flow 里有两个死循环（没有次数上限，只判 stop_event）：
+#   _redeem_with_relogin(code):  redeem(s, code) 抛 FlowError → 打一行
+#       「兑换码 X 异常(返回错误码 6603) → 重新登录并重进世界再试（第 N 次）」
+#       → _relogin_world() → 再调 redeem，N 无限涨
+#   _claim_mail_with_relogin():  claim_mail(s, observe) 抛 FlowError 同样循环
+#
+# 兑换码过期/活动结束（6603）时，服务端会一直回 6603，这个号就永远在
+# 「续期 → 登录 → 重进世界 → 兑换码异常 → 续期」转圈，worker 被永久占死。
+# 兑换码在流程里是最前面的一步（13158），后面还有邮件/签到/抽卡/主线 ——
+# 所以**不能把号判死**，只能把「这个码」放弃掉，继续往下跑。
+#
+# 修法：给 sp_flow.redeem 包一层「软跳过」：
+#   · 连续失败 < REDEEM_MAX_FAIL：照旧抛 FlowError，保留作者原来的重登重试
+#   · 连续失败 >= REDEEM_MAX_FAIL：**吞掉异常，返回 'used'** ——
+#     run_flow 外层只看 `_code_state == 'ok'` 来选进度文案，
+#     'used' 会被打成「已使用(6605) 视为成功」然后**继续往下走**（邮件/签到/抽卡）。
+#     这样账号照常跑完、抽卡照照、主线照做，只是这一个码不再重试。
+#   · 同一线程计数（不按时间过期！）：之前踩过坑 —— 120 秒 TTL 在重试间隔
+#     中位数 67s / p90 292s 下会把计数清零，熔断永远触发不了。
+#     换号时靠 "成功一次就清零"（_retry_clear）来复位。
+# claim_mail 同理（邮件领取失败不该把号判死）。
+
+REDEEM_MAX_FAIL = 3
+_RETRY_TTL = 0.0        # 0 = 不按时间过期；只在成功时清零
+
+# 全局死码表：同一个码如果在**不同线程（=不同号）**上都失败（≥REDEEM_CODE_DEAD 个号），
+# 判定这个码在服务端已失效/过期（例如今天的 SILVERPALACE1214 全返 6603）——
+# 之后所有号都不再发这个码，直接跳过，省掉每个号 ~2 分钟的「续期 → 6603 → 续期」。
+# 用「不同线程数」而不是「失败次数」：单个号偶发超时不会把好码判死。
+REDEEM_CODE_DEAD = 2
+_code_dead = set()
+_code_fail = {}          # code -> set(thread ident)
+_code_lock = threading.Lock()
+
+
+_retry_tls = threading.local()
+
+
+def _retry_hit(kind):
+    """记一次失败，返回该 kind 连续失败的次数（TTL<=0 时永不按时间清零）。"""
+    d = getattr(_retry_tls, 'hits', None)
+    if d is None:
+        d = {}
+        try:
+            _retry_tls.hits = d
+        except Exception:
+            pass
+    now = time.time()
+    n, t0 = d.get(kind, (0, 0.0))
+    if _RETRY_TTL > 0 and now - t0 > _RETRY_TTL:
+        n = 0
+    n += 1
+    d[kind] = (n, now)
+    return n
+
+
+def _retry_clear(kind):
+    try:
+        d = getattr(_retry_tls, 'hits', None)
+        if d is not None:
+            d.pop(kind, None)
+    except Exception:
+        pass
+
+
+def _mark_code_fail(code):
+    """全局记录：哪个线程（=哪个号）在这个码上失败过。不同号都失败 → 判死。"""
+    try:
+        me = threading.get_ident()
+        with _code_lock:
+            s = _code_fail.setdefault(code, set())
+            s.add(me)
+            if len(s) >= REDEEM_CODE_DEAD and code not in _code_dead:
+                _code_dead.add(code)
+                print('[sp_compat] 兑换码 %s 在 %d 个不同号上都失败，判为失效，'
+                      '后续全部跳过' % (code, len(s)), flush=True)
+    except Exception:
+        pass
+
+
+def _mark_code_ok(code):
+    """这个码在某次成功 → 说明它没死，把失败记录清掉。"""
+    try:
+        with _code_lock:
+            _code_fail.pop(code, None)
+            _code_dead.discard(code)
+    except Exception:
+        pass
+
+
+def _code_is_dead(code):
+    try:
+        with _code_lock:
+            return code in _code_dead
+    except Exception:
+        return False
+
+
+def _wrap_redeem(orig):
+    """兑换码：连续失败 N 次（或全局判死）就吞掉，返回 'used'，让流程继续往下跑。
+
+    不判死账号 —— 兑换码是 run_flow 的第一步，后面还有邮件/签到/抽卡/主线。
+    """
+    def wrapped(*a, **kw):
+        code = a[1] if len(a) > 1 else kw.get('code', '')
+        if code and _code_is_dead(code):
+            return 'used'          # 死码：直接跳过，不再发请求
+        try:
+            r = orig(*a, **kw)
+        except sp_flow.FlowError as e:
+            if code:
+                _mark_code_fail(code)
+            n = _retry_hit('redeem')
+            if n >= REDEEM_MAX_FAIL or (code and _code_is_dead(code)):
+                _retry_clear('redeem')
+                print('[sp_compat] 兑换码 %s 连续 %d 次失败(%s)，跳过继续跑' %
+                      (code, n, str(e)[:80]), flush=True)
+                return 'used'
+            raise
+        except Exception:
+            _retry_clear('redeem')
+            raise
+        _retry_clear('redeem')
+        if code:
+            _mark_code_ok(code)
+        return r
+    return wrapped
+
+
+def _wrap_claim_mail(orig):
+    """邮件领取：连续失败 N 次就返回空列表，不打死账号。"""
+    def wrapped(*a, **kw):
+        try:
+            r = orig(*a, **kw)
+        except sp_flow.FlowError as e:
+            n = _retry_hit('claim_mail')
+            if n >= REDEEM_MAX_FAIL:
+                _retry_clear('claim_mail')
+                print('[sp_compat] 邮件领取连续 %d 次失败(%s)，跳过继续跑' %
+                      (n, str(e)[:80]), flush=True)
+                return []
+            raise
+        except Exception:
+            _retry_clear('claim_mail')
+            raise
+        _retry_clear('claim_mail')
+        return r
+    return wrapped
+
+
+def install_retry_guard():
+    """给 sp_flow.redeem / claim_mail 加「跳过」熔断（不判死账号）。"""
+    try:
+        _orig_redeem = getattr(sp_flow, 'redeem', None)
+        if _orig_redeem is not None and not getattr(_orig_redeem, '_guarded', False):
+            _w = _wrap_redeem(_orig_redeem)
+            _w._guarded = True
+            sp_flow.redeem = _w
+    except Exception:
+        pass
+    try:
+        _orig_claim = getattr(sp_flow, 'claim_mail', None)
+        if _orig_claim is not None and not getattr(_orig_claim, '_guarded', False):
+            _w2 = _wrap_claim_mail(_orig_claim)
+            _w2._guarded = True
+            sp_flow.claim_mail = _w2
+    except Exception:
+        pass
+
+
+install()
