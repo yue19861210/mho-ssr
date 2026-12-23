@@ -59,7 +59,7 @@ def cloudflared_bin():
     cf = os.path.join(HERE, 'cloudflared.exe')
     if os.path.isfile(cf):
         return cf
-    alt = r'D:\框架\games\mhtc\scripts\cloudflared.exe'
+    alt = os.path.join(HERE, 'cloudflared.exe')
     return alt if os.path.isfile(alt) else None
 
 

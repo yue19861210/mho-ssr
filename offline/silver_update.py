@@ -91,6 +91,8 @@ def _rewrite_reg(text):
                         "cf = os.path.join(HERE, 'cloudflared.exe')")
     text = text.replace("os.path.join(os.path.dirname(HERE), 'SilverOffline', 'accounts')",
                         "os.path.join(os.path.dirname(HERE), 'accounts')")
+    text = text.replace("alt = r'D:\\框架\\games\\mhtc\\scripts\\cloudflared.exe'",
+                        "alt = os.path.join(HERE, 'cloudflared.exe')")
     return text
 
 

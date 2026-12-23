@@ -1,10 +1,10 @@
 {
- "ver": "20261223-215849",
+ "ver": "20261223-220418",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
-   "sha256": "f1387b1ef87e688727f46f09cd8f8c88a3056170409e92a39f81d3eb42af75ae",
-   "size": 11052
+   "sha256": "94b9f29d06579c4f6eceeb4bbbd558aa2348742dad6ce0a5dc47ed88fdfe8c45",
+   "size": 11209
   },
   "sp_compat.py": {
    "sha256": "b37f84647d964e19027f018d4235962e673c49275a8e563e13c654fc1da7ab05",
@@ -71,8 +71,8 @@
    "size": 2527
   },
   "注册机/watch_public_viewer.py": {
-   "sha256": "824bd8d0e5adc4532624bd5c6932115b025814c412a3e95af33a2a3bf8cd44f2",
-   "size": 3714
+   "sha256": "e22fd5f209ed98b31d808f9955ce61581f4748848fbecf586ebec745471a352d",
+   "size": 3704
   },
   "注册机/rebind_lib.py": {
    "sha256": "852ac676aa29e0ecaac8cb2165f9a061eb908e0f3a8ebcbc9a3b30eba6ac2fb7",
