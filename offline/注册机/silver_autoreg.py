@@ -44,6 +44,12 @@ except Exception:
 
 from sp_reg.core import LysClient, APP_PUB_B64
 
+# DNS 兜底（本地宽带 DNS 抽风时用公共 DNS 自己解析）。导入即生效。
+try:
+    import netfix  # noqa: F401
+except Exception:
+    pass
+
 # 共享 SSLContext：requests 每次新建连接都会重载 240KB CA（~1.6s CPU，持 GIL）。
 # 注册机一个号要发 4~5 次 HTTPS → 每号白烧 8 秒 CPU，还和离线协议 100 线程抢 GIL。
 try:

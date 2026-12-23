@@ -138,26 +138,59 @@ class RegisterThread(QtCore.QThread):
                 return {'status': 'exception', 'error': str(e)[:120], 'proxy': px or ''}, None
 
         try:
-            with ThreadPoolExecutor(max_workers=self.workers) as ex:
-                futs = [ex.submit(work, i) for i in range(self.count)]
-                for i, fut in enumerate(as_completed(futs), 1):
+            from concurrent.futures import wait as _fwait, FIRST_COMPLETED
+            ex = ThreadPoolExecutor(max_workers=self.workers)
+            try:
+                total = self.count
+                window = max(self.workers, 1) * 2      # 在途任务上限，999999 个也不会一次占满内存
+                inflight = set()
+                submitted = done_n = 0
+
+                def fill():
+                    nonlocal submitted
+                    while len(inflight) < window and submitted < total and not self._stop:
+                        inflight.add(ex.submit(work, submitted))
+                        submitted += 1
+
+                fill()
+                while inflight:
                     if self._stop:
-                        for f in futs:
-                            f.cancel()
+                        # 停止：不再派新任务；正在跑的**不等**（它们自己会结束）。
+                        # 以前这里 break 出 while 后 with 块会 wait=True 等所有在途
+                        # 跑完（最多 window 个），按钮就一直灰着 → 看着像"按了停止就再也开始不了"。
+                        try:
+                            ex.shutdown(wait=False, cancel_futures=True)
+                        except Exception:
+                            pass
+                        self.sig_log.emit('已停止（%d 个在跑的会自己结束）' % len(inflight))
                         break
-                    rec, mail_pw = fut.result()
-                    st = rec.get('status')
-                    if st == 'ok':
-                        ok += 1
-                        AR.append_ok(rec['mail'], mail_pw, rec.get('password'))
-                        self.sig_log.emit('[%d/%d] OK  %s  %s  (出口 %s)' % (
-                            i, self.count, rec['mail'], rec.get('password'),
-                            rec.get('proxy') or '直连'))
-                    else:
-                        fail += 1
-                        self.sig_log.emit('[%d/%d] FAIL %s  %s  (出口 %s)' % (
-                            i, self.count, rec.get('mail'), st, rec.get('proxy') or '直连'))
-                    self.sig_progress.emit(i, self.count)
+                    done_set, inflight = _fwait(inflight, timeout=1.0,
+                                                return_when=FIRST_COMPLETED)
+                    if not done_set:
+                        continue
+                    for fut in done_set:
+                        done_n += 1
+                        rec, mail_pw = fut.result()
+                        st = rec.get('status')
+                        if st == 'ok':
+                            ok += 1
+                            AR.append_ok(rec['mail'], mail_pw, rec.get('password'))
+                            self.sig_log.emit('[%d/%d] OK  %s  %s  (出口 %s)' % (
+                                done_n, total, rec['mail'], rec.get('password'),
+                                rec.get('proxy') or '直连'))
+                        else:
+                            fail += 1
+                            _why = str(rec.get('error') or rec.get('detail') or '')[:80]
+                            self.sig_log.emit('[%d/%d] FAIL %s  %s  %s (出口 %s)' % (
+                                done_n, total, rec.get('mail') or '-', st, _why,
+                                rec.get('proxy') or '直连'))
+                        self.sig_progress.emit(done_n, total)
+                    fill()
+            finally:
+                try:
+                    ex.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
         except Exception as e:
             self.sig_log.emit('异常: %s' % e)
         self.sig_done.emit(ok, fail)
@@ -302,6 +335,7 @@ class RegisterWindow(QWidget):
 
         self.txt_log = QTextEdit()
         self.txt_log.setReadOnly(True)
+        self.txt_log.document().setMaximumBlockCount(20000)   # 只留最近 2 万行，长跑不撑爆内存
         self.txt_log.setFont(QtGui.QFont('Consolas', 9))
         lay.addWidget(self.txt_log, 1)
 

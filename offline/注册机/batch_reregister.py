@@ -45,6 +45,12 @@ except Exception:
 
 from sp_reg.core import LysClient, APP_PUB_B64
 
+# DNS 兜底（本地宽带 DNS 抽风时用公共 DNS 自己解析）。导入即生效。
+try:
+    import netfix  # noqa: F401
+except Exception:
+    pass
+
 BASE = 'https://login.elementagames.com/v3'
 DC_APP_ID = 'silver_androiden_prod'
 APP_ID = 'silver'
