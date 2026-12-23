@@ -1,0 +1,5 @@
+pycryptodome>=3.9
+cryptography>=3.4
+requests>=2.25
+PyQt5>=5.15
+PySocks>=1.7

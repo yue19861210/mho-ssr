@@ -34,6 +34,8 @@
 import time
 import threading
 import os
+import json
+import random
 
 import sp_store
 import sn_login
@@ -490,6 +492,74 @@ def _pkey(p):
         return str(p)
 
 
+def heal_mainline_flags(store, verbose=False):
+    """开跑前自检（只改这两列，不碰别的字段）：
+
+    1) mainline_done=True 但等级<8/空 → mainline_done=False
+       12-22 实测（三台卡死的机子）：手动「标记 mainline_done」把整库设成跳过主线，
+       其中 level 为空/1 的号（1 台 2771 个、另两台 4781/2254 个）根本没跑过主线 →
+       进世界等级=1 → 抽卡服务端 2206 → 15 次重新登录重试 → 一个号卡 70 分钟。
+       100 并发全被这些号占满，进度条一动不动，完成里一个都没有。
+    2) bucket='running' 的残留号 → bucket='pending'
+       worker 被强杀/停止时留在 running，next_candidate 只捡 pending/unregistered，
+       这些号就永远躺在「运行账号」页不再被跑（实测 4 台各 62~88 个）。
+       这个函数只在 runner.start() 里调（还没有 worker 在跑），所以 running 一定是残留。
+
+    改完立即写盘。返回 (改 mainline 的个数, 重置 running 的个数)。
+    """
+    try:
+        accounts = getattr(store, 'accounts', None)
+        if not accounts:
+            return 0, 0
+    except Exception:
+        return 0, 0
+    fixed = []
+    rerun = []
+    try:
+        items = list(dict(accounts).items())
+    except Exception:
+        return 0, 0
+    for key, st in items:
+        try:
+            b = (st.get('bucket') or '')
+            if b == 'running':
+                rerun.append(key)
+            elif b not in ('pending', 'unregistered'):
+                continue
+            if not bool(st.get('mainline_done')):
+                continue
+            lv = str(st.get('level') or '').strip()
+            try:
+                lv_i = int(lv) if lv.isdigit() else None
+            except Exception:
+                lv_i = None
+            if lv_i is not None and lv_i >= 8:
+                continue
+            fixed.append(key)
+        except Exception:
+            continue
+    if not fixed and not rerun:
+        return 0, 0
+    for key in fixed:
+        try:
+            _orig_mark(store, key, mainline_done=False)
+        except Exception:
+            pass
+    for key in rerun:
+        try:
+            _orig_mark(store, key, bucket='pending')
+        except Exception:
+            pass
+    try:
+        store.save_now()
+    except Exception:
+        pass
+    if verbose:
+        for k in fixed[:5]:
+            _log('  mainline_done -> False: %s' % k)
+    return len(fixed), len(rerun)
+
+
 def _lease_start(self, workers):
     pool = list(self.login_pool or [])
     if pool:
@@ -522,6 +592,20 @@ def _lease_start(self, workers):
             if pool:
                 used.add(_pkey(pool[i % len(pool)]))
         self._ip_lease = used
+    # 开跑前自检：mainline_done 误标的号（等级空/<8）先改回 False，否则这些号
+    # 跳过主线 → 等级 1 → 抽卡 2206 → 15 次重登循环 → 一个号卡 70 分钟，进度条不动；
+    # 另外把上次强杀/停止残留在 running 的号放回 pending（否则永远不再被捡）。
+    try:
+        _n, _r = heal_mainline_flags(self.store)
+        if _n or _r:
+            _msg = '%d 个等级<8 的号改回重跑主线，%d 个残留运行号放回待用' % (_n, _r)
+            _log('自检: ' + _msg)
+            try:
+                self.emit('log', ('runner', '自检', _msg))
+            except Exception:
+                pass
+    except Exception:
+        pass
     return _orig_start(self, workers)
 
 
@@ -706,98 +790,82 @@ def install_upload_machine():
 
     sp_site.build_upload_params = build_upload_params_with_ids
 
-    # 上传重试：send_upload 失败（网络抖动 / 5xx / 未确认）自动再试最多 3 次
+    # sp_site.ssl_context() 每次调用都重新 create_default_context(cafile=certifi)，
+    # 本机实测一次要 ~5 秒（每次上传/查询都白等）；这里缓存成同一个 context，只建一次。
+    _orig_ssl_ctx = getattr(sp_site, 'ssl_context', None)
+    if _orig_ssl_ctx is not None and not getattr(_orig_ssl_ctx, '_cached_ctx', False):
+        _ssl_ctx_lock = threading.Lock()
+        _ssl_ctx_box = {}
+
+        def ssl_context_cached(*a, **k):
+            if 'ctx' not in _ssl_ctx_box:
+                with _ssl_ctx_lock:
+                    if 'ctx' not in _ssl_ctx_box:
+                        _ssl_ctx_box['ctx'] = _orig_ssl_ctx(*a, **k)
+            return _ssl_ctx_box['ctx']
+
+        ssl_context_cached._cached_ctx = True
+        sp_site.ssl_context = ssl_context_cached
+
+    # 上传：网络抖动自动重试 + 持久队列（进程退出/重启也不丢号）+ 后台回传已完成账号
     _orig_send = getattr(sp_site, 'send_upload', None)
     if _orig_send is not None:
-        def _fallback_key():
-            """API Key 兜底：环境变量 → config/gui_settings.json 的 site_api_key → 默认值。
+        global _UPLOAD_ORIG_SEND
+        _UPLOAD_ORIG_SEND = _orig_send
 
-            GUI 里「边跑边推」勾了但 API Key 输入框忘了填（或旧版 GUI 没存这一项）时，
-            协议会带着空 key 去传，服务器回「sb|api_key 无效」，号全被拒。
-            这里兜一下，保证勾了边跑边推就一定带 key。
-            """
+        def _fallback_key():
+            """API Key 兜底：环境变量 → config/gui_settings.json → 默认值。"""
             k = (os.environ.get('SILVER_UPLOAD_KEY') or '').strip()
             if k:
                 return k
             try:
-                import json as _json
                 cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    'config', 'gui_settings.json')
                 with open(cfg, encoding='utf-8') as f:
-                    k = str((_json.load(f) or {}).get('site_api_key') or '').strip()
+                    k = str((json.load(f) or {}).get('site_api_key') or '').strip()
                 if k:
                     return k
             except Exception:
                 pass
             return 'sk_46772773ec59885167dfe115'   # 朋友服务器（43.129.236.113）的 api_key
 
-        def _upload_reject_text(res):
-            try:
-                return ' '.join(str(res.get(k) or '') for k in ('response_code', 'error', 'text', 'raw'))
-            except Exception:
-                return ''
-
-        def _local_upload_reject(params):
-            """本地按服务器规则预筛：0+0 单UP / 无五星直接不传，避免无效请求和重试。
-
-            返回时带上 `sb|` 前缀（服务器认的拒绝码），并且 send_upload_retry 会把它
-            当作「终态」直接返回 —— worker 拿到 confirmed=False 会进上传重试循环，
-            所以下面 send_upload_retry 里对这类结果也要快速返回、不要睡着重试。
-            """
-            try:
-                data = str((params or {}).get('data') or '')
-            except Exception:
-                return None
-            toks = []
-            for t in data.split('-'):
-                t = t.strip().upper()
-                if not t:
-                    continue
-                if t.startswith('S'):
-                    t = t[1:]
-                toks.append(t)
-            hero5 = sum(1 for t in toks if t.startswith('15'))
-            wep5 = sum(1 for t in toks if t.startswith('12'))
-            if hero5 < 1:
-                return 'sb|无五星角色，未上传'
-            if hero5 < 2 and wep5 < 1:
-                return 'sb|单UP账号，未上传'
-            return None
-
         def send_upload_retry(endpoint, params, api_key=None):
-            """上传重试 + 终态拒绝修正。
+            """上传入口：先入持久队列 → 立即尝试 3 次（1/2s 退避）→ 仍失败交给后台队列线程继续重试。
 
-            12-21 的作者 worker 是「上传不成功就 sleep 10~20 秒再试，直到 stop_event」
-            的无限循环（只看 res['confirmed']）。所以只要确认不了，worker 就被永久占死 ——
-            昨晚 150 个 worker 就是这么卡了 4 小时（本地上传预筛判 0 五星/单UP → 服务器
-            回 sb|... → confirmed False → 无限重试）。
-
-            站点回 `sb|` 是「明确拒绝/不需要传」的终态，不是网络抖动：这里把它当成
-            confirmed=True 返回（同时保留 response_code 原文），让 worker 立刻往下走。
+            - 成功 / 服务器明确 sb| 拒收（单UP、无五星、api_key 无效、缺少参数）→ 队列标记 done；
+            - 网络异常 / 5xx / 未确认 → 保留 pending，后台线程按 4s→8s→...→300s 退避一直重试；
+            - 明确拒收返回 confirmed=True（带 rejected=True），避免 worker 无限重试同一个号。
             """
             if not (api_key or '').strip():
                 api_key = _fallback_key()
-            _local = _local_upload_reject(params)
-            if _local:
-                return {'confirmed': True, 'http': 0, 'response_code': _local,
-                        'error': None, 'filtered': True}
+            _key = ''
+            try:
+                _key = str((params or {}).get('rid') or (params or {}).get('zh') or '').strip()
+            except Exception:
+                _key = ''
+            if _key:
+                _up_enqueue(_key, endpoint, params, api_key)
             last = None
+            waits = (1.0, 2.0)
             for attempt in range(3):
                 try:
                     res = _orig_send(endpoint, params, api_key)
                 except Exception as e:
-                    last = {'confirmed': False, 'error': str(e)[:120]}
-                    time.sleep(0.8 + attempt)
+                    last = {'confirmed': False, 'http': 0, 'error': str(e)[:120]}
+                    if attempt < 2:
+                        time.sleep(waits[attempt] + random.random() * 0.5)
                     continue
                 try:
                     if res.get('confirmed'):
+                        if _key:
+                            _up_mark(_key, 'done', 'ok ' + str(res.get('response_code') or res.get('site_code') or '')[:60])
                         return res
                 except Exception:
                     pass
                 last = res
-                _txt = _upload_reject_text(res)
-                if 'sb|' in _txt or '单UP' in _txt or '无五星' in _txt or 'api_key 无效' in _txt:
-                    # 站点明确拒绝 = 终态：confirmed 置 True 让 worker 退出无限重试
+                if _up_terminal(res):
+                    if _key:
+                        _up_mark(_key, 'done', 'rejected ' + _up_text(res)[:80])
                     try:
                         res = dict(res)
                         res['confirmed'] = True
@@ -807,12 +875,305 @@ def install_upload_machine():
                     except Exception:
                         pass
                     return res
-                time.sleep(0.8 + attempt)
+                if attempt < 2:
+                    time.sleep(waits[attempt] + random.random() * 0.5)
+            if _key and last is not None:
+                _up_defer(_key, _up_text(last)[:100] or 'unconfirmed')
             return last if last is not None else {'confirmed': False, 'error': '上传失败'}
 
         sp_site.send_upload = send_upload_retry
+        try:
+            _up_start_workers()
+        except Exception:
+            pass
 
     _upload_patched = True
+
+
+# ---------------------------------------------------------------- 8a) 上传队列 + 已完成账号回传
+#
+# 12-23：上传必须成功（网络抖动不能丢号），并且把 accounts/完成账号.txt 里已完成的账号补传一遍。
+# 队列文件 accounts/_upload_queue.db（sqlite，WAL）：
+#   uploads(key, endpoint, params, api_key, status, tries, next_ts, created, updated, note)
+# key = rid（roleId）。worker 上传前先入队；成功/服务器明确拒收 → done；网络失败 → pending 后台重试。
+_UPLOAD_ORIG_SEND = None
+_UP_LOCK = threading.Lock()
+_UP_WORKERS_STARTED = False
+_UP_WORKER_COUNT = 6          # 后台重试/回传并发（约 0.4s/次 → 约 10~12 次/秒）
+_UP_STOP = threading.Event()
+
+
+def _up_root():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _up_db():
+    import sqlite3
+    d = os.path.join(_up_root(), 'accounts')
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    c = sqlite3.connect(os.path.join(d, '_upload_queue.db'), timeout=30)
+    try:
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
+        c.execute("""CREATE TABLE IF NOT EXISTS uploads(
+            key TEXT PRIMARY KEY, endpoint TEXT, params TEXT, api_key TEXT,
+            status TEXT DEFAULT 'pending', tries INTEGER DEFAULT 0,
+            next_ts REAL DEFAULT 0, created REAL, updated REAL, note TEXT)""")
+    except Exception:
+        pass
+    return c
+
+
+def _up_enqueue(key, endpoint, params, api_key):
+    try:
+        clean = {}
+        for k, v in (params or {}).items():
+            clean[str(k)] = '' if v is None else str(v)
+        now = time.time()
+        with _UP_LOCK:
+            c = _up_db()
+            try:
+                c.execute("INSERT OR IGNORE INTO uploads(key,endpoint,params,api_key,status,tries,next_ts,created,updated,note) "
+                          "VALUES(?,?,?,?, 'pending', 0, ?, ?, ?, '')",
+                          (str(key), str(endpoint), json.dumps(clean, ensure_ascii=False),
+                           str(api_key or ''), now, now, now))
+                c.commit()
+            finally:
+                c.close()
+        return True
+    except Exception:
+        return False
+
+
+def _up_mark(key, status, note=''):
+    try:
+        with _UP_LOCK:
+            c = _up_db()
+            try:
+                c.execute("UPDATE uploads SET status=?, note=?, updated=? WHERE key=?",
+                          (status, str(note or '')[:200], time.time(), str(key)))
+                c.commit()
+            finally:
+                c.close()
+    except Exception:
+        pass
+
+
+def _up_defer(key, note=''):
+    try:
+        with _UP_LOCK:
+            c = _up_db()
+            try:
+                row = c.execute("SELECT tries FROM uploads WHERE key=?", (str(key),)).fetchone()
+                tries = int(row[0]) if row else 0
+                wait = min(300.0, 4.0 * (2 ** min(tries, 6)))
+                c.execute("UPDATE uploads SET status='pending', tries=?, next_ts=?, updated=?, note=? WHERE key=?",
+                          (tries + 1, time.time() + wait, time.time(), str(note or '')[:200], str(key)))
+                c.commit()
+            finally:
+                c.close()
+    except Exception:
+        pass
+
+
+def _up_text(res):
+    try:
+        return ' '.join(str(res.get(k) or '') for k in ('response_code', 'error', 'text', 'raw'))
+    except Exception:
+        return ''
+
+
+def _up_terminal(res):
+    """服务器明确拒收（终态，不再重试）；'sb|服务器写入失败' 之类不算终态会继续重试。"""
+    t = _up_text(res)
+    for kw in ('单UP', '无五星', 'api_key 无效', '缺少', '已拒绝上传', '未上传'):
+        if kw in t:
+            return True
+    return False
+
+
+def _up_worker_loop(idx):
+    while not _UP_STOP.is_set():
+        row = None
+        try:
+            if _UPLOAD_ORIG_SEND is None:
+                time.sleep(1.0)
+                continue
+            now = time.time()
+            with _UP_LOCK:
+                c = _up_db()
+                try:
+                    row = c.execute("SELECT key, endpoint, params, api_key FROM uploads "
+                                    "WHERE status='pending' AND next_ts<=? ORDER BY next_ts LIMIT 1",
+                                    (now,)).fetchone()
+                    if row:
+                        c.execute("UPDATE uploads SET status='sending', updated=? WHERE key=? AND status='pending'",
+                                  (now, row[0]))
+                        c.commit()
+                finally:
+                    c.close()
+            if not row:
+                time.sleep(1.5 + 0.1 * idx)
+                continue
+            key, endpoint, params_json, api_key = row
+            try:
+                params = json.loads(params_json)
+            except Exception:
+                params = None
+            if not params:
+                _up_mark(key, 'done', 'bad_params')
+                continue
+            try:
+                res = _UPLOAD_ORIG_SEND(endpoint, params, api_key)
+            except Exception as e:
+                _up_defer(key, '%s: %s' % (type(e).__name__, str(e)[:80]))
+                continue
+            try:
+                ok = bool(res.get('confirmed'))
+            except Exception:
+                ok = False
+            if ok:
+                _up_mark(key, 'done', 'ok ' + str(res.get('response_code') or res.get('site_code') or '')[:60])
+            elif _up_terminal(res):
+                _up_mark(key, 'done', 'rejected ' + _up_text(res)[:80])
+            else:
+                _up_defer(key, _up_text(res)[:100] or 'unconfirmed')
+            time.sleep(0.08)
+        except Exception:
+            time.sleep(2.0)
+
+
+def _up_config():
+    url = (os.environ.get('SILVER_UPLOAD_URL') or '').strip()
+    key = (os.environ.get('SILVER_UPLOAD_KEY') or '').strip()
+    enabled = False
+    try:
+        with open(os.path.join(_up_root(), 'config', 'gui_settings.json'), encoding='utf-8') as f:
+            cfg = json.load(f) or {}
+        if not url:
+            url = str(cfg.get('upload_url') or '').strip()
+        if not key:
+            key = str(cfg.get('site_api_key') or '').strip()
+        enabled = bool(cfg.get('upload_enabled'))
+    except Exception:
+        pass
+    if not url:
+        url = 'http://43.129.236.113/api/upload'
+    if not key:
+        key = 'sk_46772773ec59885167dfe115'
+    return url, key, enabled
+
+
+def _up_backfill_once():
+    """扫描 accounts/完成账号.txt，把 complete 且未入队的账号全部入队补传。"""
+    try:
+        import sp_site
+    except Exception:
+        return 0
+    url, key, enabled = _up_config()
+    if not enabled and os.environ.get('SILVER_FORCE_BACKFILL') != '1':
+        return 0
+    path = os.path.join(_up_root(), 'accounts', '完成账号.txt')
+    if not os.path.isfile(path):
+        return 0
+    with _UP_LOCK:
+        c = _up_db()
+        try:
+            known = set(r[0] for r in c.execute('SELECT key FROM uploads'))
+        finally:
+            c.close()
+    rows = []
+    scanned = 0
+    skipped = 0
+    now = time.time()
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            line = line.rstrip('\r\n')
+            if not line:
+                continue
+            scanned += 1
+            parts = line.split('\t')
+            if len(parts) < 23 or parts[9] != 'complete':
+                continue
+            mail = parts[0].strip()
+            pw = parts[1].strip()
+            rid = parts[3].strip()
+            combo = parts[4].strip()
+            mpw = parts[10].strip()
+            if not (mail and pw and rid and combo):
+                continue
+            if rid in known:
+                skipped += 1
+                continue
+            state = {'mail': mail, 'password': pw, 'mail_password': mpw,
+                     'roleId': rid, 'combination': combo, 'level': parts[5]}
+            try:
+                state['resources'] = json.loads(parts[6]) if parts[6] else {}
+            except Exception:
+                state['resources'] = {}
+            try:
+                state['statistics'] = json.loads(parts[22]) if parts[22] else {}
+            except Exception:
+                state['statistics'] = {}
+            try:
+                params = sp_site.build_upload_params(state)
+            except Exception:
+                continue
+            clean = {}
+            for k2, v2 in params.items():
+                clean[str(k2)] = '' if v2 is None else str(v2)
+            rows.append((rid, url, json.dumps(clean, ensure_ascii=False), key, now, now, now))
+            known.add(rid)
+    if rows:
+        with _UP_LOCK:
+            c = _up_db()
+            try:
+                c.executemany("INSERT OR IGNORE INTO uploads(key,endpoint,params,api_key,status,tries,next_ts,created,updated,note) "
+                              "VALUES(?,?,?,?, 'pending', 0, ?, ?, ?, '')", rows)
+                c.commit()
+            finally:
+                c.close()
+    _log('[sp_compat] 完成账号回传: 扫描 %d 行, 已在队列 %d, 新入队 %d' % (scanned, skipped, len(rows)))
+    return len(rows)
+
+
+def _up_backfill_loop():
+    time.sleep(8)
+    while not _UP_STOP.is_set():
+        try:
+            _up_backfill_once()
+        except Exception as e:
+            _log('[sp_compat] 回传扫描异常: %s' % str(e)[:120])
+        for _ in range(600):
+            if _UP_STOP.is_set():
+                return
+            time.sleep(1)
+
+
+def _up_start_workers():
+    global _UP_WORKERS_STARTED
+    if _UP_WORKERS_STARTED:
+        return
+    _UP_WORKERS_STARTED = True
+    try:
+        with _UP_LOCK:
+            c = _up_db()
+            try:
+                c.execute("UPDATE uploads SET status='pending' WHERE status='sending'")
+                c.commit()
+            finally:
+                c.close()
+    except Exception:
+        pass
+    for i in range(_UP_WORKER_COUNT):
+        t = threading.Thread(target=_up_worker_loop, args=(i,), name='up-worker-%d' % i, daemon=True)
+        t.start()
+    if os.environ.get('SILVER_NO_BACKFILL') != '1':
+        t = threading.Thread(target=_up_backfill_loop, name='up-backfill', daemon=True)
+        t.start()
 
 
 # ---------------------------------------------------------------- 8b) 抽卡错误码 int → str

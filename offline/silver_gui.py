@@ -1320,10 +1320,26 @@ class MainWindow(QMainWindow):
         if not keys:
             QMessageBox.information(self, '提示', '先在表格里选中账号')
             return
+        # 只标「等级>=8」的号：等级空/1 的号根本没跑过主线，标了跳过主线就会
+        # 进世界等级=1 → 抽卡 2206 → 15 次重登循环 → 卡死（12-22 三台机全中招）。
+        ok, skipped = 0, 0
         for k in keys:
+            st = self.store.get(k) or {}
+            lv = str(st.get('level') or '').strip()
+            try:
+                lv_ok = lv.isdigit() and int(lv) >= 8
+            except Exception:
+                lv_ok = False
+            if not lv_ok:
+                skipped += 1
+                continue
             self.store.mark(k, mainline_done=True)
+            ok += 1
         self._save_async()
-        self.append_log('已把 %d 个账号标记 mainline_done（跳过主线回放）' % len(keys))
+        if ok:
+            self.append_log('已把 %d 个账号标记 mainline_done（跳过主线回放）' % ok)
+        if skipped:
+            self.append_log('跳过 %d 个等级<8/空 的号（它们没跑过主线，标了会卡抽卡）' % skipped)
 
     def _selected_keys(self):
         keys = []

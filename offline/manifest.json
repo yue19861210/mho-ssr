@@ -1,18 +1,162 @@
 {
- "ver": "20261222-122620",
+ "ver": "20261223-214928",
  "repo": "yue19861210/mho-ssr",
  "files": {
+  "silver_update.py": {
+   "sha256": "f1387b1ef87e688727f46f09cd8f8c88a3056170409e92a39f81d3eb42af75ae",
+   "size": 11052
+  },
   "sp_compat.py": {
-   "sha256": "8f12fd6caaf4172464355e80161019c1c8e94cd19c3566df6cc6e1c52f5b05c8",
-   "size": 40952
+   "sha256": "b37f84647d964e19027f018d4235962e673c49275a8e563e13c654fc1da7ab05",
+   "size": 53828
   },
   "silver_gui.py": {
-   "sha256": "725da0866296b4ddfb42cb49726e59081b318d8666450485fe19019a6c1765d0",
-   "size": 103711
+   "sha256": "6c638ed20274355e50b7802cb8f98d133caaca5a9a18264abadec7cee3f1945e",
+   "size": 104450
   },
   "rebind_lib.py": {
    "sha256": "94e6057b92f2fb4d959e859acb42384057391f652fe27fda189ccd6d5f0f97d3",
    "size": 15755
+  },
+  "lineparse.py": {
+   "sha256": "87d876739640dddacb538be12ec13bf47358af86bff81ee197f9f1415e61e742",
+   "size": 4322
+  },
+  "fix_mainline_flag.py": {
+   "sha256": "751baae64d27ef16ebb9fb80fd58f3d6d48f9f8e1e2c704f72c2fc8d20aae342",
+   "size": 2559
+  },
+  "注册机/silver_autoreg.py": {
+   "sha256": "996f876b22b19ddb3f11082c0ad0d3b3c0f1c9c455c5bf771587e2c7cc78fc62",
+   "size": 37060
+  },
+  "注册机/silver_register_gui.py": {
+   "sha256": "ca84eb4de5057348eae63c26ddd21527e599af7cc98877bb80b5111584e6654d",
+   "size": 27488
+  },
+  "注册机/batch_existing.py": {
+   "sha256": "43904dc40104932dd5106761e91a637de1e3479f91c5fc1403161fa041a2cafa",
+   "size": 10930
+  },
+  "注册机/batch_reregister.py": {
+   "sha256": "53a10a2d2397b022d527421e54ab14ce927a38ff6a7f6252ee0b7276f3a7417b",
+   "size": 14114
+  },
+  "注册机/launch.py": {
+   "sha256": "bd58ff25d1056b43b44c8f85814f0f3867ac31472ac9aa25f713eb6e0fbcabcb",
+   "size": 3280
+  },
+  "注册机/netfix.py": {
+   "sha256": "2993e671a5a68da7fa97bb1fc814c9ab58e9209c657197bc1bfe4e120b6d864d",
+   "size": 9782
+  },
+  "注册机/mailtm_viewer.py": {
+   "sha256": "bac748f33de3b4070773c55df13a470f05355422bb60d8705c27257b9d7802c2",
+   "size": 27110
+  },
+  "注册机/selfhost_mail.py": {
+   "sha256": "ab0927418214ea3cc03e678fabc956506416b2922cf41619f846a96fb73fdd29",
+   "size": 21332
+  },
+  "注册机/ssl_cache.py": {
+   "sha256": "de75d64ab46be91ddbb653493964c3f99f1061a92f7104a26ebb4ebc8e07d238",
+   "size": 2174
+  },
+  "注册机/silver_shortlink.py": {
+   "sha256": "c9db712fd7c684abbfc523611d20a6aa4434f1632480ebb14386a4f0fb120fc2",
+   "size": 10587
+  },
+  "注册机/start_public_viewer.py": {
+   "sha256": "aa6fdcdb17f2079c0976d22cc225ea8df0fdf61c1f08596c9fc1c52886c8f047",
+   "size": 2527
+  },
+  "注册机/watch_public_viewer.py": {
+   "sha256": "824bd8d0e5adc4532624bd5c6932115b025814c412a3e95af33a2a3bf8cd44f2",
+   "size": 3714
+  },
+  "注册机/rebind_lib.py": {
+   "sha256": "852ac676aa29e0ecaac8cb2165f9a061eb908e0f3a8ebcbc9a3b30eba6ac2fb7",
+   "size": 5937
+  },
+  "注册机/rebind_core.py": {
+   "sha256": "d5032a9b4f6af8071b764c83cae15e12e7651aa8fc1d4a23a428ca0ff8f9dbc1",
+   "size": 12344
+  },
+  "注册机/rebind_do.py": {
+   "sha256": "0b23a2f60d33e7e0d31accab1edbdedea466e9ffe18a266f36f7ec929aae1597",
+   "size": 2912
+  },
+  "注册机/rebind_ui.py": {
+   "sha256": "e12a363fe071e37a253a3f8ab0228ff16d469104dc9fb748599e41a5e36b1103",
+   "size": 15302
+  },
+  "注册机/rebind_run.py": {
+   "sha256": "12dc14a0f760b74a98a8799540b5813a0f8a1105f9f5662499cc038bf0bc7b60",
+   "size": 6186
+  },
+  "注册机/getcode.py": {
+   "sha256": "0a732b4bf7492e3a71a421032c0d512127e2ffc9514a2c4f81914b8f3c1e855b",
+   "size": 3638
+  },
+  "注册机/quick_url.py": {
+   "sha256": "eae65c7249648111ae2e56eab366d03669803625bbf6ab26eedad2f1279f2cd5",
+   "size": 3151
+  },
+  "注册机/skmail_code.py": {
+   "sha256": "032fc16c4f8bc9448d62a08a5f6b71a1c55e666928181cfadbba4369d432e32d",
+   "size": 3516
+  },
+  "注册机/fix_store_mail.py": {
+   "sha256": "9f613723af0be5d4e9480e605d103cb91b615a154ac51068caaa99189c197e81",
+   "size": 3854
+  },
+  "注册机/watch_home.py": {
+   "sha256": "4d03b29d814540159edf6cdaf68cb7377b0ed179e31a5288b9261f619f6326ad",
+   "size": 2325
+  },
+  "注册机/zg_admin_export.py": {
+   "sha256": "0288f3f72517dd43cb43e7157234ff09dcf87f3e87b18f8856488c72ccfc7a92",
+   "size": 2926
+  },
+  "注册机/selftest_rebind.py": {
+   "sha256": "292c0c31fdb9d3c4eac79220c11044cf7247baffa4e8e95a24de848e4b4398f7",
+   "size": 2202
+  },
+  "注册机/requirements.txt": {
+   "sha256": "9910d165916e8d53bd719479b2583bf3c7006a0690bf6ffaa542585d627d2dce",
+   "size": 81
+  },
+  "web/silver_web_push.py": {
+   "sha256": "587c09cf535e38454641fa33577fc6908183a464cf2a7f2a17590d18923ae5b8",
+   "size": 28425
+  },
+  "web/silver_watch.py": {
+   "sha256": "9db5f325ccf0aa388cae761883ce56cd39b2d13ce49cac5bd7511a852b30b997",
+   "size": 4705
+  },
+  "web/silver_upload_bridge.py": {
+   "sha256": "37d15bbd440bc54660dd60acba612f55db6ccfc7dba3cc79039c28c2649e7a95",
+   "size": 17317
+  },
+  "web/silver_del_gui.py": {
+   "sha256": "44964279a886227fcfc842a844b704c11ba58fb00db1d7d5a2dce564a3593170",
+   "size": 43489
+  },
+  "web/r2_push.py": {
+   "sha256": "8547329dbe21b6e07df2d45d48ee14a1df14bebde4c44eb606b8ae130181cd0f",
+   "size": 6047
+  },
+  "web/github_push.py": {
+   "sha256": "a2ca0de16c5da6959bbba4acb4c47fe8e2a179a128e012a5c2d5c913ac8afd1f",
+   "size": 14096
+  },
+  "web/silver_view_local.py": {
+   "sha256": "4f1601d24249d1b7bde3d5621d9618d270dd80dfaa0793ce02c12c77d2a4722c",
+   "size": 13663
+  },
+  "web/silver_creds.py": {
+   "sha256": "c7cf56db83cc8665eb7dc6b17906d832fbff4531756f38a0f0123d2e625248f0",
+   "size": 6004
   }
  }
 }
