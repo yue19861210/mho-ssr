@@ -1,14 +1,14 @@
 {
- "ver": "20261225-013956",
+ "ver": "20261225-023806",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
-   "sha256": "09b5a0a5febcf8c13536f0723ea5ed7a3cf15eee56a292152ec652ab9484842e",
-   "size": 12195
+   "sha256": "f9a705b44bbf63fcce57dd09cba0ace53f5ec3b06afcb5a9f60a31619bc52e26",
+   "size": 12216
   },
   "sp_compat.py": {
-   "sha256": "44f563f8270e57d3956005a2309f70e90f4fe6a5545f725fffabe9a9d1fd5b83",
-   "size": 58131
+   "sha256": "420c496fd2df806368b51bb2b596695a22b11f30c54d710fcc341237f46057f1",
+   "size": 64194
   },
   "silver_gui.py": {
    "sha256": "b785c049d9a5377dd66b8280c21668538930f54927ffcc3bd4ee86e0bd77e85e",
@@ -25,6 +25,10 @@
   "fix_mainline_flag.py": {
    "sha256": "751baae64d27ef16ebb9fb80fd58f3d6d48f9f8e1e2c704f72c2fc8d20aae342",
    "size": 2559
+  },
+  "proxy_106.txt": {
+   "sha256": "4ae9380360a71466e690993aa21fb5a505ddb5d5f4572f76197e9d9af5ee9988",
+   "size": 4862
   },
   "注册机/silver_autoreg.py": {
    "sha256": "dd1ba0beea8f831997bfaf059a41ca887f8821ed5b916854d079992a8581a0e2",

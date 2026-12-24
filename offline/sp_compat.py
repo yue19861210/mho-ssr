@@ -211,6 +211,25 @@ def _login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
     return kw
 
 
+
+
+_rot_lock = threading.Lock()
+_rot_i = [0]
+
+
+def _rot_106_proxies(n=3):
+    """从 config/proxy_106.txt 里轮着取 n 条不同的代理（全局递增，避免永远试同一条）。"""
+    px = _load_106_proxies()
+    if not px:
+        return []
+    out = []
+    with _rot_lock:
+        for _ in range(min(n, len(px))):
+            out.append(px[_rot_i[0] % len(px)])
+            _rot_i[0] += 1
+    return out
+
+
 def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     game_proxy=None, host=None, port=None, tokens=None,
                     login_pool=None, udid=None, device_profile=None,
@@ -234,13 +253,29 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                 **_login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
                                      login_pool, udid, device_profile, on_progress))
         except Exception as e:
+            if 'gateway login rejected' in str(e):
+                # 12-25 实测：106 是出口 IP 被亚服网关拉黑，不是账号死。
+                # 换 config/proxy_106.txt 里其它代理再试（最多 3 条），换到能过为止；
+                # 全部都不行才算 登录受限硬错（worker 才会把号丢进 failed）。
+                _pxs = _load_106_proxies()
+                if _pxs:
+                    _tries = 0
+                    for _px in _rot_106_proxies(3):
+                        _tries += 1
+                        try:
+                            return _orig_login(
+                                account, password,
+                                **_login_call_kwargs(login_proxy, _px, host, port, tokens,
+                                                     login_pool, udid, device_profile, on_progress))
+                        except Exception as e2:
+                            if 'gateway login rejected' in str(e2):
+                                last = e2
+                                continue
+                            last = e2
+                            time.sleep(0.5)
+                    raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
+                raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
             if _is_fatal_login_error(e):
-                # 网关拒登 106 翻译成 worker 认得的「登录受限」硬错：
-                # worker 只有看到 密码错误/登录受限/PASSPORT_APP_ACCOUNT 才会直接把号
-                # 丢进 failed；否则会把同一个号重试 5 轮（15 万条这种号 = 一直打转，
-                # 看着就是卡在「连接区服网关」）。
-                if 'gateway login rejected' in str(e):
-                    raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
                 raise
             last = e
             if (login_proxy is not None or game_proxy is not None) and downgraded < 2:
@@ -623,6 +658,104 @@ def quarantine_dead_accounts(store):
     return len(dead)
 
 
+# ---------------------------------------------------------------- 7b) 网关拒登 106 是出口 IP 的问题
+#
+# 12-25 实测（本机/笔记本 3900 多个 .plus 号被 gateway login rejected (106)）：
+#   · 同一个号，直连亚服网关 → 106；走任意一条能连到网关的 SOCKS5 → 网关登录通过
+#   · 同一个号，直连亚服 30000~30012 全被拒，换美服/欧服/港澳台也过 → 不是账号问题
+#   · 本机宽带出口 IP 被亚服网关拉黑 → 直连一律 106
+# 所以：开跑前如果游戏代理池为空（chk_proxy 没开 / use_game_proxy 没勾），
+# 把「验证过能过网关」的代理自动挂上，否则整批号都会就地进失败页。
+_PROXY_106_AUTO = os.environ.get('SILVER_NO_AUTO_PROXY') not in ('1', 'true')
+_PROXY_106_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config', 'proxy_106.txt')
+
+
+def _load_106_proxies():
+    """读 config/proxy_106.txt（每行一条 socks5://ip:port），返回去重后的列表。"""
+    out, seen = [], set()
+    _here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (_PROXY_106_FILE,
+                 os.path.join(_here, 'proxy_106.txt'),
+                 os.path.join(_here, 'config', 'proxy_106_auto.txt')):
+        try:
+            if not os.path.isfile(cand):
+                continue
+            for ln in open(cand, encoding='utf-8', errors='replace'):
+                ln = ln.strip()
+                if not ln or ln.startswith('#'):
+                    continue
+                if ln not in seen:
+                    seen.add(ln)
+                    out.append(ln)
+        except Exception:
+            continue
+    return out
+
+
+def _auto_game_proxy(self):
+    """启动时没有游戏代理池 → 自动挂 proxy_106.txt 里的代理。"""
+    if not _PROXY_106_AUTO:
+        return 0
+    try:
+        px = _load_106_proxies()
+        if not px:
+            return 0
+        if getattr(self, 'game_pool', None):
+            # 有池子但没勾「游戏走代理」→ 网关照样直连 → 106。强制打开。
+            if not getattr(self, 'use_game_proxy', False):
+                try:
+                    self.use_game_proxy = True
+                    return -len(self.game_pool)
+                except Exception:
+                    return 0
+            return 0
+        self.game_pool = list(px)
+        try:
+            self.use_game_proxy = True
+        except Exception:
+            pass
+        # 不设 login_pool：safeLogin 直连是通的（实测 3s 拿到 sdk），
+        # 只有「网关登录」这一步认出口 IP。代理池只挂到 game_pool。
+        return len(px)
+    except Exception:
+        return 0
+
+
+
+
+def revive_106_accounts(store):
+    """把 failed 里 last_error 是 gateway login rejected(106) 的号放回 pending。
+
+    12-25 实测：106 是本机出口 IP 被亚服网关拉黑（同号走代理就过），
+    12-25 凌晨那版把 106 当死号翻译成了「登录受限」→ 3900 多个号全进 failed。
+    本机挂了代理（config/proxy_106.txt，_auto_game_proxy 自动挂）之后它们
+    本来就能跑，所以开跑前自动放回待用。
+    """
+    try:
+        accounts = getattr(store, 'accounts', None)
+        if not accounts:
+            return 0
+        moved = 0
+        for key, st in list(accounts.items()):
+            try:
+                if (st.get('bucket') or '') != 'failed':
+                    continue
+                le = st.get('last_error') or ''
+                if 'gateway login rejected' in le:
+                    _orig_mark(store, key, bucket='pending', last_error='')
+                    moved += 1
+            except Exception:
+                continue
+        if moved:
+            try:
+                store.save_now()
+            except Exception:
+                pass
+        return moved
+    except Exception:
+        return 0
+
+
 def _lease_start(self, workers):
     pool = list(self.login_pool or [])
     if pool:
@@ -647,6 +780,20 @@ def _lease_start(self, workers):
                 self.game_pool = proxy_ips.filter_one_per_ip(self.game_pool)
             except Exception:
                 pass
+    try:
+        _n_px = _auto_game_proxy(self)
+        if _n_px:
+            if _n_px < 0:
+                _m = '已开启「游戏走代理」：直连亚服网关会被拒(106)，必须走代理'
+            else:
+                _m = ('本机出口直连亚服网关会被拒(106)，已自动挂 %d 条验证过的代理（proxy_106.txt）' % _n_px)
+            _log('自检: ' + _m)
+            try:
+                self.emit('log', ('runner', '自检', _m))
+            except Exception:
+                pass
+    except Exception:
+        pass
     # 用户明确要求：IP 不够不拦，超出的 worker 会分到重复代理（轮询 i % len），
     # 至少还能跑；这里只登记占用表，不改 workers。
     with _lease_lock:
@@ -665,6 +812,17 @@ def _lease_start(self, workers):
             _log('自检: ' + _msg)
             try:
                 self.emit('log', ('runner', '自检', _msg))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        _rev = revive_106_accounts(self.store)
+        if _rev:
+            _m3 = '%d 个上次被网关拒登(106)的号放回待用（那是本机出口 IP 被拉黑，不是死号）' % _rev
+            _log('自检: ' + _m3)
+            try:
+                self.emit('log', ('runner', '自检', _m3))
             except Exception:
                 pass
     except Exception:
