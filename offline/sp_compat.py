@@ -599,6 +599,23 @@ def quarantine_dead_accounts(store):
             le = st.get('last_error') or ''
             if le and _is_fatal_login_error(le):
                 dead.append(key)
+                continue
+            # 12-24 笔记本第二批：154300 个 mailto.plus 号没有 sdkUid、没有 mail_password，
+            # 只有游戏密码 —— 从没在游戏侧注册过（注册机写的 _incoming 只给了
+            # 邮箱----游戏密码----空邮箱密码），run_flow 因为 password 非空跳过
+            # register_account 直接去网关登录，网关一律拒 106。
+            # 这类号放进 pending 会永远打转（每个号卡 15 次重试），先挪走。
+            # 判定：sdkUid 空 且 mail_password 空 且 无 client_id/mail_refresh_token
+            #   → 没有任何邮箱凭据，没法走注册/找回，只能等人工处理。
+            try:
+                sdk = str(st.get('sdkUid') or '').strip()
+                mpw = str(st.get('mail_password') or '').strip()
+                cid = str(st.get('mail_client_id') or '').strip()
+                rt = str(st.get('mail_refresh_token') or '').strip()
+                if not sdk and not mpw and not cid and not rt:
+                    dead.append(key)
+            except Exception:
+                pass
         except Exception:
             continue
     for key in dead:
