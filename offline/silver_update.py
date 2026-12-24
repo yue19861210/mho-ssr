@@ -41,6 +41,16 @@ REPO = "yue19861210/mho-ssr"
 BRANCH = "main"
 PAGES = "https://%s.github.io/%s" % (REPO.split("/")[0], REPO.split("/")[1])
 
+# 拉取镜像：github.io 走 Cloudflare/GitHub Pages 偶尔整段不通（本机 12-25 就遇到
+# 「拉取失败」），按顺序换镜像试，任何一个通就行。
+MIRRORS = [
+    PAGES,
+    "https://raw.githubusercontent.com/%s/%s" % (REPO, BRANCH),
+    "https://cdn.jsdelivr.net/gh/%s@%s" % (REPO, BRANCH),
+    "https://fastly.jsdelivr.net/gh/%s@%s" % (REPO, BRANCH),
+    "https://gcore.jsdelivr.net/gh/%s@%s" % (REPO, BRANCH),
+]
+
 # 推送时注册机源码目录（本机发布用；拉取端不用）
 REG_DIR_NAME = "注册机"
 REG_SRC = os.environ.get("SILVER_REG_SRC") or os.path.join(
@@ -73,11 +83,31 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _http_get(url, timeout=40):
-    req = urllib.request.Request(url, headers={"User-Agent": "silver-update/1.1",
-                                               "Cache-Control": "no-cache"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+def _http_get(url, timeout=40, tries=2):
+    last = None
+    for i in range(max(1, tries)):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "silver-update/1.1",
+                                                       "Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except Exception as e:
+            last = e
+            if i + 1 < tries:
+                time.sleep(1.0)
+    raise last
+
+
+def _fetch(rel, timeout=30):
+    """取 offline/<rel>：按 MIRRORS 顺序换镜像，避免单个源不通就整次更新失败。"""
+    errs = []
+    for base in MIRRORS:
+        url = "%s/%s/%s?v=%d" % (base, REMOTE_DIR, rel, int(time.time()))
+        try:
+            return _http_get(url, timeout=timeout, tries=1)
+        except Exception as e:
+            errs.append("%s: %s" % (base.split("/")[2], str(e)[:40]))
+    raise RuntimeError("所有源都失败（%s）" % "；".join(errs))
 
 
 def _url_join(*parts):
@@ -131,9 +161,8 @@ def _read_source(key):
 # ---------------------------------------------------------------- 拉取
 def pull(verbose=True):
     log = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
-    man_url = "%s/%s/manifest.json?v=%d" % (PAGES, REMOTE_DIR, int(time.time()))
     try:
-        raw = _http_get(man_url)
+        raw = _fetch("manifest.json")
         manifest = json.loads(raw.decode("utf-8"))
     except Exception as e:
         log("拉取清单失败: %s" % e)
@@ -162,10 +191,8 @@ def pull(verbose=True):
     ok = 0
     fail = []
     for key, meta in changed:
-        url = "%s/%s/%s?v=%d" % (PAGES, REMOTE_DIR,
-                                 _url_join(*key.split("/")), int(time.time()))
         try:
-            data = _http_get(url)
+            data = _fetch(_url_join(*key.split("/")))
         except Exception as e:
             log("下载失败 %s: %s" % (key, str(e)[:90]))
             fail.append(key)

@@ -1,10 +1,10 @@
 {
- "ver": "20261225-010739",
+ "ver": "20261225-013956",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
-   "sha256": "94b9f29d06579c4f6eceeb4bbbd558aa2348742dad6ce0a5dc47ed88fdfe8c45",
-   "size": 11209
+   "sha256": "09b5a0a5febcf8c13536f0723ea5ed7a3cf15eee56a292152ec652ab9484842e",
+   "size": 12195
   },
   "sp_compat.py": {
    "sha256": "44f563f8270e57d3956005a2309f70e90f4fe6a5545f725fffabe9a9d1fd5b83",
