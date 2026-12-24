@@ -1,5 +1,5 @@
 {
- "ver": "20261223-220418",
+ "ver": "20261224-185642",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -7,12 +7,12 @@
    "size": 11209
   },
   "sp_compat.py": {
-   "sha256": "b37f84647d964e19027f018d4235962e673c49275a8e563e13c654fc1da7ab05",
-   "size": 53828
+   "sha256": "85a701d60bc884e0b527c988cfd92de3e210f112f5520922f91ee3e9294cbbe4",
+   "size": 57423
   },
   "silver_gui.py": {
-   "sha256": "6c638ed20274355e50b7802cb8f98d133caaca5a9a18264abadec7cee3f1945e",
-   "size": 104450
+   "sha256": "fb297f5d6bfca47e30a2b9ab985737ae39467caa936bfc7090e62fcea8601a54",
+   "size": 104104
   },
   "rebind_lib.py": {
    "sha256": "94e6057b92f2fb4d959e859acb42384057391f652fe27fda189ccd6d5f0f97d3",
@@ -51,8 +51,8 @@
    "size": 9782
   },
   "注册机/mailtm_viewer.py": {
-   "sha256": "bac748f33de3b4070773c55df13a470f05355422bb60d8705c27257b9d7802c2",
-   "size": 27110
+   "sha256": "0b788f122b0e8d1f9bd9dce6c87b725923fd5f0b341a507116a735c5d1cb9128",
+   "size": 27191
   },
   "注册机/selfhost_mail.py": {
    "sha256": "ab0927418214ea3cc03e678fabc956506416b2922cf41619f846a96fb73fdd29",

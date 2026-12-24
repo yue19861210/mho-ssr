@@ -946,6 +946,7 @@ class MainWindow(QMainWindow):
                 self.ed_game_proxy.setPlainText(str(d.get('game_proxy', '')))
                 self.chk_use_game_proxy.setChecked(bool(d.get('use_game_proxy', False)))
                 self.ed_machine.setText(str(d.get('machine', '')))
+                self._sync_machine_txt()
                 self.chk_auto_web.setChecked(bool(d.get('auto_web', False)))
                 self.chk_upload.setChecked(bool(d.get('upload_enabled', False)))
                 self.ed_upload_url.setText(str(d.get('upload_url', '') or
@@ -998,6 +999,24 @@ class MainWindow(QMainWindow):
                 'proxy_batch': self.sp_proxy_batch.value(),
             }
             json.dump(d, open(self._settings_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+            self._sync_machine_txt()
+        except Exception:
+            pass
+
+    def _sync_machine_txt(self):
+        """GUI 的机器号框 → web/machine.txt（桥接/上传脚本/bat 都读它）。
+
+        以前只有点「上传自选网页」时才写；改了机器号不点上传 → 还是旧号，
+        上传（边跑边推）带的就是旧机器号。
+        """
+        try:
+            mid = (self.ed_machine.text() or '').strip()
+            if not mid:
+                return
+            p = os.path.join(HERE, 'web', 'machine.txt')
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(mid + '\n')
         except Exception:
             pass
 
@@ -1143,6 +1162,20 @@ class MainWindow(QMainWindow):
             if cut < 0:
                 return                     # 只有半行，等下一次 tick
             data = chunk[:cut + 1]
+            # 12-24 笔记本：_incoming.txt 一次涌进 18.6 万行（注册机批量跑），
+            # 旧代码把整块一次解析+导入+refresh_table → GUI 卡 468 秒（日志里那条
+            # 「自动导入 186423 条新号到待用（新增 0）」前后就是它）。
+            # 改成每次最多 2 万行（按字节找换行，保证 offset 对得上），剩下下次 tick 接着吃。
+            cap = 20000
+            pos = -1
+            n_ln = 0
+            while n_ln < cap:
+                pos = data.find(b'\n', pos + 1)
+                if pos < 0:
+                    break
+                n_ln += 1
+            if n_ln >= cap and pos >= 0:
+                data = data[:pos + 1]
             self._incoming_off += len(data)
             recs = []
             for ln in data.decode('utf-8', 'replace').splitlines():
@@ -1155,9 +1188,13 @@ class MainWindow(QMainWindow):
             if not recs:
                 return
             added = self.store.import_records(recs)
-            self._save_async()
-            self.refresh_all()
-            self.append_log('自动导入 %d 条新号到待用（新增 %d）' % (len(recs), added))
+            # 全新是重复号（新增 0）时不要每轮都整库落盘 + 重建表格：
+            # 186k 行的库一次 save_now 3~10 秒，refresh_all 也要过一遍全库。
+            if added:
+                self._save_async()
+                self.refresh_all()
+            if added or len(recs) < 5000:
+                self.append_log('自动导入 %d 条新号到待用（新增 %d）' % (len(recs), added))
         except Exception as e:
             try:
                 self.append_log('自动导入失败: %s' % e)
@@ -1452,6 +1489,11 @@ class MainWindow(QMainWindow):
                     return
                 if ans == QMessageBox.Yes:
                     lim = 0
+        # 启动前先把设置（机器号 / 上传地址 / API Key）落盘：上传补丁读的是 gui_settings.json
+        try:
+            self._save_settings()
+        except Exception:
+            pass
         kwargs = dict(
             limit=lim,
             do_mail=self.chk_mail.isChecked(),

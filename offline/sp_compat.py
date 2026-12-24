@@ -79,6 +79,10 @@ FATAL_MARKERS = (
     # 新版（12-18）sp_flow.login 自己把 45/46/1063 转成了中文 FlowError：
     '账号或密码错误', '密码错误（账号或密码错误）',
     '登录受限', 'PASSPORT_APP_ACCOUNT_BANNED',
+    # 12-24 笔记本：网关直接拒登 106（sdkUid/网关身份没建好或号被网关拒）。
+    # 不加这条 → 每次 login 走满 15 次重试 + 15s 睡眠，再被 _worker 放回 pending 重捡 5 轮，
+    # 100 个 worker 全耗在这批 234 个号上，进度条一动不动（整台看着像卡死）。
+    'gateway login rejected',
 )
 
 # 代理失效（连不上 / 被拒 / SOCKS 握手失败 / 隧道建不起来）
@@ -335,9 +339,15 @@ _wc_lock = threading.Lock()
 _WC_SCALAR = (str, int, float, bool, type(None))
 
 
+_ROW_SIG_GET = tuple(sp_store.STORE_COLUMNS)
+_ROW_SIG_MAP = tuple(sp_store.STORE_COLUMNS)
+
+
 def _row_sig(st):
     """取一行 35 列的当前值快照（用于判断有没有变）。"""
-    return tuple(st.get(c) for c in sp_store.STORE_COLUMNS)
+    # 12-24 实测 186k 账号时生成器式 tuple(s.get(c) for c in cols) 要 0.92s/次；
+    # tuple(map(st.get, cols)) 0.46s（半价）。save_now 3.6s → 2.9s。
+    return tuple(map(st.get, _ROW_SIG_MAP))
 
 
 def _same_cols(new, old):
@@ -560,6 +570,50 @@ def heal_mainline_flags(store, verbose=False):
     return len(fixed), len(rerun)
 
 
+def quarantine_dead_accounts(store):
+    """开跑前把「上次已被网关/账号系统明确拒登」的 pending 号挪到 failed。
+
+    12-24 笔记本：234 个号 last_error='登录失败: gateway login rejected (106)' 留在 pending，
+    而且排在待用文件最前面 → 100 个 worker 全部反复捡这 100 个号，每个号要
+    login 15 次 × 2s 再同号重试 5 轮，日志只剩「登录: 获取 token / 连接区服网关」，
+    进度条一动不动（看起来就是卡死）。
+
+    这些号的 last_error 已经是「明确拒登」终态（_is_fatal_login_error 认这些标记），
+    挪到失败账号页，worker 才会去跑后面正常的号。想再试可在 GUI 里转移回待用。
+    """
+    try:
+        accounts = getattr(store, 'accounts', None)
+        if not accounts:
+            return 0
+    except Exception:
+        return 0
+    dead = []
+    try:
+        items = list(accounts.items())
+    except Exception:
+        return 0
+    for key, st in items:
+        try:
+            if (st.get('bucket') or '') not in ('pending', 'unregistered'):
+                continue
+            le = st.get('last_error') or ''
+            if le and _is_fatal_login_error(le):
+                dead.append(key)
+        except Exception:
+            continue
+    for key in dead:
+        try:
+            _orig_mark(store, key, bucket='failed')
+        except Exception:
+            pass
+    if dead:
+        try:
+            store.save_now()
+        except Exception:
+            pass
+    return len(dead)
+
+
 def _lease_start(self, workers):
     pool = list(self.login_pool or [])
     if pool:
@@ -602,6 +656,17 @@ def _lease_start(self, workers):
             _log('自检: ' + _msg)
             try:
                 self.emit('log', ('runner', '自检', _msg))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        _dead = quarantine_dead_accounts(self.store)
+        if _dead:
+            _msg2 = '%d 个网关拒登/死号已移到失败账号（不再占着并发）' % _dead
+            _log('自检: ' + _msg2)
+            try:
+                self.emit('log', ('runner', '自检', _msg2))
             except Exception:
                 pass
     except Exception:
@@ -745,6 +810,36 @@ def install():
 _upload_patched = False
 
 
+def _upload_machine_tag():
+    """本机机器号（统一 3 位数字）：环境变量 SILVER_MACHINE
+    > config/gui_settings.json 的 machine（GUI 机器号框）> web/machine.txt。
+
+    以前只读 machine.txt —— GUI 改了机器号、或者别的机子拷过来的 machine.txt 还是旧号时，
+    上传就一直带旧号（011/013 的 machine.txt 是 003、GUI 里填的是 002/013，就是这个）。
+    """
+    def _norm(v):
+        v = str(v or '').strip()
+        if v.isdigit() and len(v) <= 3:
+            return v.zfill(3)
+        return v
+    mid = _norm(os.environ.get('SILVER_MACHINE'))
+    if mid:
+        return mid
+    root = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(root, 'config', 'gui_settings.json'), encoding='utf-8') as f:
+            mid = _norm((json.load(f) or {}).get('machine'))
+        if mid:
+            return mid
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(root, 'web', 'machine.txt'), encoding='utf-8') as f:
+            return _norm(f.readline())
+    except Exception:
+        return ''
+
+
 def install_upload_machine():
     """给 sp_site.build_upload_params 的返回值补 machine / rid 两个参数。
 
@@ -764,15 +859,7 @@ def install_upload_machine():
         return
 
     def _my_tag():
-        mid = (os.environ.get('SILVER_MACHINE') or '').strip()
-        if mid:
-            return mid
-        try:
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   'web', 'machine.txt'), encoding='utf-8') as f:
-                return (f.readline() or '').strip()
-        except Exception:
-            return ''
+        return _upload_machine_tag()
 
     def build_upload_params_with_ids(state):
         params = _orig_build(state)
@@ -1026,6 +1113,13 @@ def _up_worker_loop(idx):
             if not params:
                 _up_mark(key, 'done', 'bad_params')
                 continue
+            # 重试/补传的旧队列行可能存着旧机器号 → 发之前按当前机器号刷新
+            try:
+                _mid = _upload_machine_tag()
+                if _mid:
+                    params['machine'] = _mid
+            except Exception:
+                pass
             try:
                 res = _UPLOAD_ORIG_SEND(endpoint, params, api_key)
             except Exception as e:

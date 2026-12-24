@@ -252,8 +252,7 @@ def _run(sid, old, new):
                  msg='%s 로 인증번호를 보냈습니다. 6자리 숫자를 입력해 주세요 / 验证码已发到 %s，请查看后填入'
                      % (new['mail'], new['mail']))
             _log(sid, '④ 请看新邮箱，把 6 位验证码填进来 / 새 이메일의 인증번호를 입력하세요')
-            return
-        _log(sid, '  读到验证码 %s' % code)
+            return        _log(sid, '  读到验证码 %s' % code)
         _finish(sid, at, new, code)
     except Exception as e:
         _log(sid, '出错：%s' % str(e)[:200])
@@ -348,7 +347,7 @@ button.mini{padding:6px 14px;font-size:12px;border-radius:8px}
   <div class="card">
     <div class="sec">2 新邮箱 / 새 이메일</div>
     <textarea id="new" placeholder="你的新邮箱&#10;xxxx@163.com / xxxx@naver.com"></textarea>
-    <div class="hint">163 / QQ / Outlook / Gmail / Naver 都行，没注册过游戏的邮箱<br>네이버, 지메일, 163, 아웃룩 등 사용 가능하며 게임 가입하지 않은 이메일 주소만 입력하세요<br>tempmail.plus 的邮箱会自动读码，不用手填<br>tempmail.plus 이메일은 자동으로 인증번호를 읽습니다</div>
+    <div class="hint">163 / QQ / Outlook / Gmail / Naver 都行，没注册过游戏的邮箱<br>네이버, 지메일, 163, 아웃룩 등 사용 가능하며 게임 가입하지 않은 이메일 주소만 입력하세요<br>tempmail.plus 的邮箱会自动读码，不用手填<br>tempmail.plus 이메일은 자동으로 인증번호를 읽습니다<br>QQ 邮箱收不到码就翻「垃圾邮件」/ 스팸함도 확인해 주세요</div>
     <div class="row">
       <button id="go">开始换绑 / 변경 시작</button>
       <span class="st" id="st">空闲 / 대기</span>
