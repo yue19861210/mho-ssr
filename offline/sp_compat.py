@@ -235,6 +235,12 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                                      login_pool, udid, device_profile, on_progress))
         except Exception as e:
             if _is_fatal_login_error(e):
+                # 网关拒登 106 翻译成 worker 认得的「登录受限」硬错：
+                # worker 只有看到 密码错误/登录受限/PASSPORT_APP_ACCOUNT 才会直接把号
+                # 丢进 failed；否则会把同一个号重试 5 轮（15 万条这种号 = 一直打转，
+                # 看着就是卡在「连接区服网关」）。
+                if 'gateway login rejected' in str(e):
+                    raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
                 raise
             last = e
             if (login_proxy is not None or game_proxy is not None) and downgraded < 2:
@@ -580,6 +586,9 @@ def quarantine_dead_accounts(store):
 
     这些号的 last_error 已经是「明确拒登」终态（_is_fatal_login_error 认这些标记），
     挪到失败账号页，worker 才会去跑后面正常的号。想再试可在 GUI 里转移回待用。
+
+    注意：@mailto.plus 号只有「账号----游戏密码」、没有邮箱密码是正常的，
+    绝不能因为缺邮箱密码就把号挪走（那会把整批 .plus 号清空）。
     """
     try:
         accounts = getattr(store, 'accounts', None)
@@ -599,23 +608,6 @@ def quarantine_dead_accounts(store):
             le = st.get('last_error') or ''
             if le and _is_fatal_login_error(le):
                 dead.append(key)
-                continue
-            # 12-24 笔记本第二批：154300 个 mailto.plus 号没有 sdkUid、没有 mail_password，
-            # 只有游戏密码 —— 从没在游戏侧注册过（注册机写的 _incoming 只给了
-            # 邮箱----游戏密码----空邮箱密码），run_flow 因为 password 非空跳过
-            # register_account 直接去网关登录，网关一律拒 106。
-            # 这类号放进 pending 会永远打转（每个号卡 15 次重试），先挪走。
-            # 判定：sdkUid 空 且 mail_password 空 且 无 client_id/mail_refresh_token
-            #   → 没有任何邮箱凭据，没法走注册/找回，只能等人工处理。
-            try:
-                sdk = str(st.get('sdkUid') or '').strip()
-                mpw = str(st.get('mail_password') or '').strip()
-                cid = str(st.get('mail_client_id') or '').strip()
-                rt = str(st.get('mail_refresh_token') or '').strip()
-                if not sdk and not mpw and not cid and not rt:
-                    dead.append(key)
-            except Exception:
-                pass
         except Exception:
             continue
     for key in dead:

@@ -1126,14 +1126,20 @@ class MainWindow(QMainWindow):
         try:
             if sel_before:
                 sm = self.table.selectionModel()
-                sel = QtCore.QItemSelection()
-                for k in sel_before:
-                    r = self.model.row_of(k)
-                    if r >= 0:
-                        sel.select(self.model.index(r, 0),
-                                   self.model.index(r, len(COLS) - 1))
-                if not sel.isEmpty():
-                    sm.select(sel, QtCore.QItemSelectionModel.Select)
+                # 大面积选中（全选/半页以上）直接 selectAll()：逐行 construct
+                # QItemSelection 再 sm.select 的代价是每行一个 index，15 万行
+                # 实测几十秒（界面未响应）。全选路径是 O(1)。
+                if len(sel_before) * 2 >= max(1, len(keys)):
+                    self.table.selectAll()
+                else:
+                    sel = QtCore.QItemSelection()
+                    for k in sel_before:
+                        r = self.model.row_of(k)
+                        if r >= 0:
+                            sel.select(self.model.index(r, 0),
+                                       self.model.index(r, len(COLS) - 1))
+                    if not sel.isEmpty():
+                        sm.select(sel, QtCore.QItemSelectionModel.Select)
             if v_scroll:
                 self.table.verticalScrollBar().setValue(v_scroll)
         except Exception:
@@ -1379,11 +1385,35 @@ class MainWindow(QMainWindow):
             self.append_log('跳过 %d 个等级<8/空 的号（它们没跑过主线，标了会卡抽卡）' % skipped)
 
     def _selected_keys(self):
+        # 12-24 笔记本：失败页全选 15 万条后右键/转移 → GUI「未响应」。
+        # 根因是 selectedRows() 要给每一行造一个 QModelIndex，184k 行实测 10.2 秒，
+        # 而右键菜单弹出前、_move_to 里、refresh_table 恢复选中各调一次 → 30 秒+。
+        # selection() 返回的是按 range 组织的 QItemSelection（全选只有 1 个 range），
+        # 自己按行号展开 184k 行只要 0.15 秒。
+        try:
+            sm = self.table.selectionModel()
+            sel = sm.selection()
+            keys = []
+            seen = set()
+            for rng in sel:
+                r0 = rng.top()
+                r1 = rng.bottom()
+                for r in range(r0, r1 + 1):
+                    k = self.model.key_at(r)
+                    if k and k not in seen:
+                        seen.add(k)
+                        keys.append(k)
+            return keys
+        except Exception:
+            pass
         keys = []
-        for idx in self.table.selectionModel().selectedRows():
-            k = self.model.key_at(idx.row())
-            if k:
-                keys.append(k)
+        try:
+            for idx in self.table.selectionModel().selectedRows():
+                k = self.model.key_at(idx.row())
+                if k:
+                    keys.append(k)
+        except Exception:
+            pass
         return keys
 
     # ---------------------------------------------------------- 上传自选网页
@@ -1620,7 +1650,11 @@ class MainWindow(QMainWindow):
     def _on_table_menu(self, pos):
         m = QMenu(self)
         m.setFont(QtGui.QFont('Microsoft YaHei', 9))
-        n_sel = len(self._selected_keys())
+        # 只关心有没有选中：弹出的瞬间不能去枚举选中的行（15 万行要 10 秒）
+        try:
+            n_sel = 1 if self.table.selectionModel().hasSelection() else 0
+        except Exception:
+            n_sel = 0
         a_all = m.addAction('全选')
         a_copy = m.addAction('复制账号（账号----游戏密码）')
         a_copy_full = m.addAction('复制账号（账号----游戏密码----邮箱密码）')
