@@ -213,6 +213,36 @@ def _login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
 
 
 
+
+
+def _proxy_reachable(px, timeout=4.0):
+    """快速判断这条代理能不能连到亚服网关（SOCKS 握手 + 目标可达），不建会话。
+
+    12-25：106 分支里直接拿代理跑完整 login，遇到死代理要等 40s 超时 ×6 = 4 分钟。
+    先做这一步（< 4s，多数 < 1s）把死代理筛掉，只对还能连的跑 login。
+    """
+    try:
+        import sp_proxy
+        s = sp_proxy.connect(px, _GATEWAY_HOST, _GATEWAY_PORT, timeout=timeout)
+        try:
+            s.close()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _gateway_host_port():
+    try:
+        return getattr(sp_flow, 'HOST', '43.164.102.149'), int(getattr(sp_flow, 'PORT', 30011))
+    except Exception:
+        return '43.164.102.149', 30011
+
+
+_GATEWAY_HOST, _GATEWAY_PORT = _gateway_host_port()
+
+_PX_OK = {}
 _rot_lock = threading.Lock()
 _rot_i = [0]
 
@@ -262,12 +292,21 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                 _pxs = _load_106_proxies()
                 if _pxs:
                     last = e
-                    for _px in _rot_106_proxies(6):
+                    _cands = []
+                    _cached = _PX_OK.get(account)
+                    if _cached:
+                        _cands.append(_cached)
+                    _cands += _rot_106_proxies(4)
+                    for _px in _cands:
+                        if not _proxy_reachable(_px):
+                            continue
                         try:
-                            return _orig_login(
+                            _r = _orig_login(
                                 account, password,
                                 **_login_call_kwargs(login_proxy, _px, host, port, tokens,
                                                      login_pool, udid, device_profile, on_progress))
+                            _PX_OK[account] = _px
+                            return _r
                         except Exception as e2:
                             last = e2
                             if 'gateway login rejected' in str(e2):
@@ -697,30 +736,23 @@ def _load_106_proxies():
 
 
 def _auto_game_proxy(self):
-    """启动时没有游戏代理池 → 自动挂 proxy_106.txt 里的代理。"""
+    """12-25 15:2x 改：不再启动就强制全量挂代理。
+
+    用户要求「不影响签到老号，尽量最小化改动」：
+      · 老号（已在完成/待用且能直连）→ 直连，绝不走代理（代理有 5% 死活抖动）
+      · 只有「直连被网关拒 106」的新号才在 login_fast_fail 里临时借一条代理
+    所以这里什么都不做，只把代理表读进 self._proxy106 备查（供 106 分支用）。
+    """
     if not _PROXY_106_AUTO:
         return 0
     try:
         px = _load_106_proxies()
-        if not px:
-            return 0
-        if getattr(self, 'game_pool', None):
-            # 有池子但没勾「游戏走代理」→ 网关照样直连 → 106。强制打开。
-            if not getattr(self, 'use_game_proxy', False):
-                try:
-                    self.use_game_proxy = True
-                    return -len(self.game_pool)
-                except Exception:
-                    return 0
-            return 0
-        self.game_pool = list(px)
-        try:
-            self.use_game_proxy = True
-        except Exception:
-            pass
-        # 不设 login_pool：safeLogin 直连是通的（实测 3s 拿到 sdk），
-        # 只有「网关登录」这一步认出口 IP。代理池只挂到 game_pool。
-        return len(px)
+        if px:
+            try:
+                self._proxy106 = list(px)
+            except Exception:
+                pass
+        return 0
     except Exception:
         return 0
 
