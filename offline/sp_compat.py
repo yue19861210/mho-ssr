@@ -260,6 +260,24 @@ def _rot_106_proxies(n=3):
     return out
 
 
+def _is_net_flake(exc):
+    """登录阶段的网络抖动（不是账号错）：safeLogin 连接被断开/超时、网关连接超时等。
+
+    12-25 002：出口带宽被打满，safeLogin 每次 30s 超时，login_fast_fail 拿着
+    timeout_tries=15 一轮一轮重来 → 一个号卡 15×60s = 15 分钟，100 worker 全耗在
+    前 100 个号上，日志只剩「登录: 获取 token」。
+    这类错误要「快速失败、把号放回待用」，而不是当成可重试 15 轮。
+    """
+    t = str(exc)
+    if _is_fatal_login_error(t) or 'gateway login rejected' in t:
+        return False
+    keys = ('safeLogin', 'timed out', 'TimeoutError', 'ConnectTimeout', 'ReadTimeout',
+            'Max retries exceeded', 'ConnectionError', 'ConnectionReset', 'Connection aborted',
+            '连接断开', '被服务端断开', '网关连接', 'socket closed', 'WinError 1005',
+            'WinError 1006')
+    return any(k in t for k in keys)
+
+
 def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     game_proxy=None, host=None, port=None, tokens=None,
                     login_pool=None, udid=None, device_profile=None,
@@ -275,6 +293,7 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
     i = 0
     proxy_fails = 0
     downgraded = 0
+    _net_fails = 0
     while i < tries:
         i += 1
         try:
@@ -321,6 +340,17 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
             if _is_fatal_login_error(e):
                 raise
             last = e
+            # 网络抖动（safeLogin 连不上/超时、网关连接超时）→ 不再跑满 15 轮：
+            # 第二次还不行就直接抛，账号留在待用，等网络好了再跑。
+            # 不做成硬错（不走 failed）—— 号不是死的。
+            if _is_net_flake(e):
+                _net_fails += 1
+                if _net_fails >= 2:
+                    # 两次都不通（safeLogin 连接超时/断开）→ 直接抛，号留在待用，
+                    # 别把 100 个 worker 全耗在这 100 个号上 15 轮。
+                    raise
+                time.sleep(0.5)
+                continue
             if (login_proxy is not None or game_proxy is not None) and downgraded < 2:
                 proxy_fails += 1
                 if proxy_fails < 3:
