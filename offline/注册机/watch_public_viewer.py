@@ -76,7 +76,8 @@ def check_once():
         time.sleep(2)
     cf = cloudflared_bin()
     if cf and os.path.isfile(CFG) and not cloudflared_running():
-        subprocess.Popen([cf, 'tunnel', '--config', CFG, 'run', 'silver-mail-viewer'],
+        subprocess.Popen([cf, 'tunnel', '--protocol', 'http2', '--edge-ip-version', '4',
+                          '--no-prechecks', '--config', CFG, 'run', 'silver-mail-viewer'],
                          cwd=HERE, creationflags=NO_WINDOW)
         say('cloudflared down -> restarted')
         did = True

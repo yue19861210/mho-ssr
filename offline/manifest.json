@@ -1,5 +1,5 @@
 {
- "ver": "20261225-023806",
+ "ver": "20261225-150218",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -7,8 +7,8 @@
    "size": 12216
   },
   "sp_compat.py": {
-   "sha256": "420c496fd2df806368b51bb2b596695a22b11f30c54d710fcc341237f46057f1",
-   "size": 64194
+   "sha256": "13a7c4087b2391117049e3f148d79ad0cbf842b7a9b091e745766ce3457a23d4",
+   "size": 64504
   },
   "silver_gui.py": {
    "sha256": "b785c049d9a5377dd66b8280c21668538930f54927ffcc3bd4ee86e0bd77e85e",
@@ -27,8 +27,8 @@
    "size": 2559
   },
   "proxy_106.txt": {
-   "sha256": "4ae9380360a71466e690993aa21fb5a505ddb5d5f4572f76197e9d9af5ee9988",
-   "size": 4862
+   "sha256": "5e1bd33f8565efcb49825ec6aee06f6c9c667500d21433a0e664cebd47a0bdfa",
+   "size": 2838
   },
   "注册机/silver_autoreg.py": {
    "sha256": "dd1ba0beea8f831997bfaf059a41ca887f8821ed5b916854d079992a8581a0e2",
@@ -75,8 +75,8 @@
    "size": 2527
   },
   "注册机/watch_public_viewer.py": {
-   "sha256": "e22fd5f209ed98b31d808f9955ce61581f4748848fbecf586ebec745471a352d",
-   "size": 3704
+   "sha256": "5688f438859064dd6b6534fec5663213e6826e6aae37cfb7aaf029ae25cd702c",
+   "size": 3797
   },
   "注册机/rebind_lib.py": {
    "sha256": "852ac676aa29e0ecaac8cb2165f9a061eb908e0f3a8ebcbc9a3b30eba6ac2fb7",

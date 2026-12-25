@@ -255,25 +255,29 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
         except Exception as e:
             if 'gateway login rejected' in str(e):
                 # 12-25 实测：106 是出口 IP 被亚服网关拉黑，不是账号死。
-                # 换 config/proxy_106.txt 里其它代理再试（最多 3 条），换到能过为止；
-                # 全部都不行才算 登录受限硬错（worker 才会把号丢进 failed）。
+                # 换 proxy_106.txt 里其它代理再试，换到能过为止。
+                # 注意：代理本身连不上（ProxyConnectionError / retries exceeded）是
+                # 网络抖动，不是号死 —— 这种原样抛出（worker 当可重试 → 留待用），
+                # 只有「换了 N 条代理全部明确 106」才按 登录受限 进失败页。
                 _pxs = _load_106_proxies()
                 if _pxs:
-                    _tries = 0
-                    for _px in _rot_106_proxies(3):
-                        _tries += 1
+                    last = e
+                    for _px in _rot_106_proxies(6):
                         try:
                             return _orig_login(
                                 account, password,
                                 **_login_call_kwargs(login_proxy, _px, host, port, tokens,
                                                      login_pool, udid, device_profile, on_progress))
                         except Exception as e2:
-                            if 'gateway login rejected' in str(e2):
-                                last = e2
-                                continue
                             last = e2
-                            time.sleep(0.5)
-                    raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
+                            if 'gateway login rejected' in str(e2):
+                                continue
+                            if _is_proxy_error(e2):
+                                continue
+                            break
+                    if 'gateway login rejected' in str(last):
+                        raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
+                    raise last
                 raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
             if _is_fatal_login_error(e):
                 raise
@@ -741,7 +745,7 @@ def revive_106_accounts(store):
                 if (st.get('bucket') or '') != 'failed':
                     continue
                 le = st.get('last_error') or ''
-                if 'gateway login rejected' in le:
+                if 'gateway login rejected' in le or '网关拒登' in le:
                     _orig_mark(store, key, bucket='pending', last_error='')
                     moved += 1
             except Exception:
