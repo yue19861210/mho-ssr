@@ -1811,7 +1811,12 @@ class MainWindow(QMainWindow):
         if not keys:
             return
         for k in keys:
-            self.store.mark(k, bucket=bucket)
+            # 转回待用 = 用户明确要重跑：清掉旧 last_error，
+            # 否则下次启动自检又把这些号当死号挪回失败页（12-25 踩过）
+            if bucket == 'pending':
+                self.store.mark(k, bucket=bucket, last_error='')
+            else:
+                self.store.mark(k, bucket=bucket)
         self._save_async()
         self.refresh_all()
         self.append_log('已转移 %d 个账号 -> %s' % (len(keys), BUCKET_TEXT.get(bucket, bucket)))

@@ -98,6 +98,23 @@ def _is_fatal_login_error(exc):
     return any(m in str(exc) for m in FATAL_MARKERS)
 
 
+def _is_dead_account_error(exc):
+    """「这个号真的死了」判定 —— 用于开跑前自检把 pending 挪进 failed。
+
+    12-25 用户手工把 failed 里的号转回待用，下一次启动又被自检 16935 个一次性
+    挪回失败页（因为 last_error 还是「登录受限: 网关拒登 ...」）。
+
+    网关拒登(106) 是出口 IP 的问题（同号走代理就过），不是号死 ——
+    所以这里把 106 / 网关拒登 排除掉，只认 40/45/46/1063/密码错误 这类真死号。
+    """
+    t = str(exc)
+    if not any(m in t for m in FATAL_MARKERS):
+        return False
+    if 'gateway login rejected' in t or '网关拒登' in t:
+        return False
+    return True
+
+
 def _is_proxy_error(exc):
     s = str(exc).lower()
     return any(m in s for m in PROXY_MARKERS)
@@ -714,7 +731,7 @@ def quarantine_dead_accounts(store):
             if (st.get('bucket') or '') not in ('pending', 'unregistered'):
                 continue
             le = st.get('last_error') or ''
-            if le and _is_fatal_login_error(le):
+            if le and _is_dead_account_error(le):
                 dead.append(key)
         except Exception:
             continue
