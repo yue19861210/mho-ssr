@@ -332,7 +332,7 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     _cached = _PX_OK.get(account)
                     if _cached:
                         _cands.append(_cached)
-                    _cands += _rot_106_proxies(4)
+                    _cands += _rot_106_proxies(6)
                     for _px in _cands:
                         if not _proxy_reachable(_px):
                             continue
@@ -350,10 +350,12 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                             if _is_proxy_error(e2):
                                 continue
                             break
-                    if 'gateway login rejected' in str(last):
-                        raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
-                    raise last
-                raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
+                    # 换了代理还是全部 106 → 不是死号（是出口 IP 全被拒）。
+                    # 抛 【非硬错】的 FlowError（不带「登录受限」「PASSPORT_APP_ACCOUNT」），
+                    # worker 会把它当可重试 → 号留在待用，下一轮换别的代理再试；
+                    # 绝不进 failed 页（用户手动从失败页导入回待用的号尤其不能被再判死）。
+                    raise sp_flow.FlowError('网关拒登 %s' % str(last)[-30:])
+                raise sp_flow.FlowError('网关拒登 %s' % str(e)[-30:])
             if _is_fatal_login_error(e):
                 raise
             last = e
@@ -439,7 +441,9 @@ def _save_now_serial(self):
 
 def _mark(self, key, **fields):
     b = fields.get('bucket')
-    if b == 'pending' and _is_fatal_login_error(fields.get('last_error') or ''):
+    # 只有「真死号」错误才把 pending 改成 failed；106（网关拒登）是出口 IP 问题，
+    # 改了就会让 worker 每轮把 106 的号全推回失败页（12-25 用户踩的坑）。
+    if b == 'pending' and _is_dead_account_error(fields.get('last_error') or ''):
         fields['bucket'] = 'failed'
     n = _orig_mark(self, key, **fields)
     if b is not None:
@@ -839,6 +843,82 @@ def revive_106_accounts(store):
         return 0
 
 
+
+
+# ---------------------------------------------------------------- 7c) 老号优先（新号不许堵住签到号）
+#
+# 12-25 用户：待用里一堆新号（无 sdkUid）会 106，排在老号前面把 100 个 worker 全占了，
+# 「已经跑出来的号」（有 sdkUid/roleId 的）在后面排不上 → 签到也停了。
+# 这里给 runner 的取号加一层：优先从「老号池」（pending 里 sdkUid 非空）拿；
+# 池空了自动重扫（用户把完成号转回待用后能马上被捡到）。
+_orig_next_candidate = None
+
+
+def _refresh_old_pool(self):
+    try:
+        old = []
+        for k, st in self.store.all_states():
+            try:
+                if (st.get('bucket') or '') not in ('pending', 'unregistered'):
+                    continue
+                if not (st.get('sdkUid') or '').strip() and not (st.get('roleId') or '').strip():
+                    continue
+                old.append(k)
+            except Exception:
+                continue
+        self._old_pool = old
+        self._old_pool_ts = time.time()
+        return old
+    except Exception:
+        return []
+
+
+def _pick_old_first(self):
+    """从老号池里挑一个没被占用/没被跳过的号，返回 (key, state) 或 None。"""
+    if getattr(self, 'center', None) is not None:
+        return None
+    lock = getattr(self, '_lock', None)
+    busy = getattr(self, '_busy_keys', None)
+    skip = getattr(self, '_skip_keys', None)
+    try:
+        for _attempt in range(2):
+            pool = getattr(self, '_old_pool', None)
+            if not pool:
+                ts = getattr(self, '_old_pool_ts', 0) or 0
+                if time.time() - ts < 8:
+                    return None
+                pool = _refresh_old_pool(self)
+                if not pool:
+                    return None
+            while True:
+                with lock:
+                    if not pool:
+                        break
+                    key = pool.pop(0)
+                    if key in (busy or ()) or key in (skip or ()):
+                        continue
+                    st = self.store.get(key)
+                    if not st or (st.get('bucket') or '') not in ('pending', 'unregistered'):
+                        continue
+                    busy.add(key)
+                    return (key, st)
+            # 池子扫完且这次没拿到 → 记一下时间，8 秒后再重扫，避免空转
+            self._old_pool_ts = time.time()
+        return None
+    except Exception:
+        return None
+
+
+def _next_candidate_priority(self):
+    try:
+        got = _pick_old_first(self)
+        if got is not None:
+            return got
+    except Exception:
+        pass
+    return _orig_next_candidate(self)
+
+
 def _lease_start(self, workers):
     pool = list(self.login_pool or [])
     if pool:
@@ -863,6 +943,10 @@ def _lease_start(self, workers):
                 self.game_pool = proxy_ips.filter_one_per_ip(self.game_pool)
             except Exception:
                 pass
+    try:
+        _refresh_old_pool(self)
+    except Exception:
+        pass
     try:
         _n_px = _auto_game_proxy(self)
         if _n_px:
@@ -1043,6 +1127,10 @@ def install():
     sp_flow.load_actions = load_actions_cached
     sp_runtime.SilverManagerRunner.start = _lease_start
     sp_runtime.SilverManagerRunner._rotate_login_proxy = _lease_rotate
+    global _orig_next_candidate
+    if _orig_next_candidate is None:
+        _orig_next_candidate = sp_runtime.SilverManagerRunner._next_candidate
+        sp_runtime.SilverManagerRunner._next_candidate = _next_candidate_priority
     install_ssl_cache()
     install_upload_machine()
     install_gacha_str_fix()

@@ -1,5 +1,5 @@
 {
- "ver": "20261225-224153",
+ "ver": "20261225-231148",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -7,8 +7,8 @@
    "size": 12216
   },
   "sp_compat.py": {
-   "sha256": "aa367d5f778a9ee4150b619d26053f53fd5daa965fc6fa9e987c7ebc8d5dc7ac",
-   "size": 67846
+   "sha256": "310fc785447ddfc5256a9e9e9d490442504ffe8bdb441356e229862ae78f7706",
+   "size": 71389
   },
   "silver_gui.py": {
    "sha256": "8de61f4708b96925329fdfae71dddc471ed0aab2f38dabe6980b7aabe1e48a5a",
