@@ -84,6 +84,55 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+
+
+# ---------------------------------------------------------------- DNS 抖动兜底
+#
+# 12-26 白天：本机 DNS 时好时坏（getaddrinfo 时不时 EAI_NONAME），
+# 一键更新就拉不到 manifest，报「所有源都失败…getaddrinfo」。
+# 这里给 socket.getaddrinfo 包一层：系统解析失败时，用内置的镜像 IP 表兜底。
+# IP 段是 GitHub Pages / Fastly(jsDelivr) 的固定地址，长期稳定；解析成功时完全不生效。
+_DNS_PINS = {
+    'yue19861210.github.io': ['185.199.108.153', '185.199.109.153', '185.199.110.153', '185.199.111.153'],
+    'raw.githubusercontent.com': ['185.199.108.133', '185.199.109.133', '185.199.110.133', '185.199.111.133'],
+    'cdn.jsdelivr.net': ['151.101.1.229', '151.101.65.229', '151.101.193.229'],
+    'fastly.jsdelivr.net': ['151.101.1.229', '151.101.65.229', '151.101.193.229'],
+    'gcore.jsdelivr.net': ['104.16.179.112', '104.16.180.112'],
+}
+_dns_fallback_installed = False
+
+
+def _install_dns_fallback():
+    global _dns_fallback_installed
+    if _dns_fallback_installed:
+        return
+    try:
+        import socket as _socket
+    except Exception:
+        return
+    _orig = _socket.getaddrinfo
+
+    def _gai(host, port, *a, **kw):
+        try:
+            return _orig(host, port, *a, **kw)
+        except Exception:
+            ips = _DNS_PINS.get(str(host).lower())
+            if not ips:
+                raise
+            out = []
+            for ip in ips:
+                try:
+                    out.extend(_orig(ip, port, *a, **kw))
+                except Exception:
+                    continue
+            if not out:
+                raise
+            return out
+
+    _socket.getaddrinfo = _gai
+    _dns_fallback_installed = True
+
+
 def _http_get(url, timeout=40, tries=2):
     last = None
     for i in range(max(1, tries)):
@@ -161,6 +210,7 @@ def _read_source(key):
 
 # ---------------------------------------------------------------- 拉取
 def pull(verbose=True):
+    _install_dns_fallback()
     log = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
     try:
         raw = _fetch("manifest.json")
