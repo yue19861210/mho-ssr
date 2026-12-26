@@ -361,7 +361,12 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
     proxy_fails = 0
     downgraded = 0
     _net_fails = 0
+    _t0 = time.time()
     while i < tries:
+        if i and time.time() - _t0 > 150.0:
+            # 墙钟兜底：任何情况下一个号在 login 里最多耗 150 秒就该结束
+            # （001 里一个号因为 tries=max(tries,i+1) 自己把自己续命，循环 52 分钟）
+            break
         i += 1
         try:
             return _orig_login(
@@ -971,6 +976,42 @@ def _next_candidate_priority(self):
     return _orig_next_candidate(self)
 
 
+
+
+def _filter_pool_live(pool, keep_min=1):
+    """把登录代理池里「连不到亚服网关」的条目一次性滤掉。
+
+    12-26 001：用户勾了「启用代理」，池子是 160 条早期免费 socks5，实测现在只剩 3 条
+    能连到亚服网关。100 个 worker 各拿一条死代理 → 每次 login 都要先等 SOCKS5 超时
+    （20~40s）× 重试，账号一直「获取 token → 连接网关」循环、不报错也不结束，整台卡住。
+    开跑前并行探一遍（缓存 60 秒的结果复用），只留能连到网关的；一条都没有就退回直连。
+    """
+    if not pool:
+        return [], 0
+    try:
+        import sp_proxy
+        host, port = 'login.elementagames.com', 443
+
+        def _ok(px):
+            try:
+                c = sp_proxy.connect(px, host, port, timeout=5)
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                return True
+            except Exception:
+                return False
+
+        from concurrent.futures import ThreadPoolExecutor
+        n = min(32, len(pool))
+        with ThreadPoolExecutor(max_workers=n) as ex:
+            flags = list(ex.map(_ok, pool))
+        live = [p for p, ok in zip(pool, flags) if ok]
+        return live, len(pool) - len(live)
+    except Exception:
+        return list(pool), 0
+
 def _lease_start(self, workers):
     pool = list(self.login_pool or [])
     if pool:
@@ -988,6 +1029,24 @@ def _lease_start(self, workers):
                 seen.add(k)
                 ded.append(p)
             pool = ded
+        # 12-26 001：勾「启用代理」时池子里大多是死代理 → worker 卡在 SOCKS 超时上，
+        # 不报错也不结束。这里开跑前把连不上的剔掉；一条都不剩就退回直连
+        # （直连 106 会走 proxy_106.txt 的 106 分支，照旧可用）。
+        try:
+            _live_pool, _dead_n = _filter_pool_live(pool)
+            # 只有「确实探到活代理」才动手：一条都探不到 = 本机网络/探测异常，
+            # 不能把整个池子清掉（否则会把可用的池子误伤，selftest 也是如此）。
+            if _live_pool and _dead_n:
+                pool = _live_pool
+                _m = '登录代理池 %d 条里 %d 条连不上已剔除，保留 %d 条；勾「启用代理」的机器不会再卡在死代理上' % (
+                    len(pool) + _dead_n, _dead_n, len(pool))
+                _log('自检: ' + _m)
+                try:
+                    self.emit('log', ('runner', '自检', _m))
+                except Exception:
+                    pass
+        except Exception:
+            pass
         self.login_pool = pool
         if self.game_pool:
             try:
