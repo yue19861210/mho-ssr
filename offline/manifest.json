@@ -1,5 +1,5 @@
 {
- "ver": "20261226-085934",
+ "ver": "20261226-094943",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -27,8 +27,8 @@
    "size": 2559
   },
   "proxy_106.txt": {
-   "sha256": "3064d5c81ef88ad3de4d4868867f108aada56d7bd6cb2a1c7b245bfe4467a4d5",
-   "size": 2483
+   "sha256": "35fc01681730bac162667ecdaed74b76437bf424c87cb0ab585b90c384b593f6",
+   "size": 293
   },
   "注册机/silver_autoreg.py": {
    "sha256": "dd1ba0beea8f831997bfaf059a41ca887f8821ed5b916854d079992a8581a0e2",
