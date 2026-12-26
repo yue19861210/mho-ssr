@@ -252,7 +252,8 @@ def _run(sid, old, new):
                  msg='%s 로 인증번호를 보냈습니다. 6자리 숫자를 입력해 주세요 / 验证码已发到 %s，请查看后填入'
                      % (new['mail'], new['mail']))
             _log(sid, '④ 请看新邮箱，把 6 位验证码填进来 / 새 이메일의 인증번호를 입력하세요')
-            return        _log(sid, '  读到验证码 %s' % code)
+            return
+        _log(sid, '  读到验证码 %s' % code)
         _finish(sid, at, new, code)
     except Exception as e:
         _log(sid, '出错：%s' % str(e)[:200])

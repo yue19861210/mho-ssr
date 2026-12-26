@@ -1,5 +1,5 @@
 {
- "ver": "20261226-022038",
+ "ver": "20261226-085934",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -7,8 +7,8 @@
    "size": 12216
   },
   "sp_compat.py": {
-   "sha256": "310fc785447ddfc5256a9e9e9d490442504ffe8bdb441356e229862ae78f7706",
-   "size": 71389
+   "sha256": "9735d3089ab9ef9e556fa170398ceddc6adf2e3523e58379ec3bb832e172dac3",
+   "size": 73123
   },
   "silver_gui.py": {
    "sha256": "8de61f4708b96925329fdfae71dddc471ed0aab2f38dabe6980b7aabe1e48a5a",
@@ -55,8 +55,8 @@
    "size": 9782
   },
   "注册机/mailtm_viewer.py": {
-   "sha256": "0b788f122b0e8d1f9bd9dce6c87b725923fd5f0b341a507116a735c5d1cb9128",
-   "size": 27191
+   "sha256": "290a3d55bce478c2bc3ed974d967c49b0b737ef05819f93f8ccaf18cc32c320a",
+   "size": 27193
   },
   "注册机/selfhost_mail.py": {
    "sha256": "ab0927418214ea3cc03e678fabc956506416b2922cf41619f846a96fb73fdd29",

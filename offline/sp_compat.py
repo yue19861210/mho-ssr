@@ -232,12 +232,23 @@ def _login_call_kwargs(login_proxy, game_proxy, host, port, tokens,
 
 
 
+_REACH_CACHE = {}
+_REACH_TTL = 60.0
+_REACH_LOCK = threading.Lock()
+
+
 def _proxy_reachable(px, timeout=4.0):
     """快速判断这条代理能不能连到亚服网关（SOCKS 握手 + 目标可达），不建会话。
 
-    12-25：106 分支里直接拿代理跑完整 login，遇到死代理要等 40s 超时 ×6 = 4 分钟。
-    先做这一步（< 4s，多数 < 1s）把死代理筛掉，只对还能连的跑 login。
+    12-26：缓存 60 秒。76 条代理里只有 2 条活着的时候，100 个 worker 每号都要
+    串行探测 6 条 ×4s = 24s，全部 worker 卡在 106 分支上，后面的号根本不跑。
+    进程内缓存后，同一批账号只探一遍。
     """
+    now = time.time()
+    hit = _REACH_CACHE.get(px)
+    if hit is not None and now - hit[0] < _REACH_TTL:
+        return hit[1]
+    ok = False
     try:
         import sp_proxy
         s = sp_proxy.connect(px, _GATEWAY_HOST, _GATEWAY_PORT, timeout=timeout)
@@ -245,9 +256,48 @@ def _proxy_reachable(px, timeout=4.0):
             s.close()
         except Exception:
             pass
-        return True
+        ok = True
     except Exception:
-        return False
+        ok = False
+    try:
+        with _REACH_LOCK:
+            _REACH_CACHE[px] = (now, ok)
+    except Exception:
+        pass
+    return ok
+
+
+_LIVE_CACHE = {}
+
+
+def _live_106_proxies(limit=8):
+    """返回当前「可达」的代理列表（按 proxy_106.txt 顺序，最多 limit 条）。
+
+    12-26：76 条里只剩 2 条活着时，串行探测 76 条 ×4s = 300s，会把 worker 全卡住。
+    改成线程池并行探（最多 16 线程），结果缓存 60 秒。
+    """
+    now = time.time()
+    hit = _LIVE_CACHE.get('v')
+    if hit is not None and now - hit[0] < 60 and len(hit[1]) >= 0:
+        # 只有当下真的还有活代理才直接复用；空列表也缓存（避免反复 300s 探测）
+        return list(hit[1])
+    pxs = _load_106_proxies()
+    if not pxs:
+        return []
+    ok = []
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(16, len(pxs))) as ex:
+            for px, good in zip(pxs, ex.map(_proxy_reachable, pxs)):
+                if good:
+                    ok.append(px)
+    except Exception:
+        ok = [p for p in pxs if _proxy_reachable(p)]
+    try:
+        _LIVE_CACHE['v'] = (now, list(ok))
+    except Exception:
+        pass
+    return ok[:limit] if limit else ok
 
 
 def _gateway_host_port():
@@ -325,17 +375,17 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                 # 注意：代理本身连不上（ProxyConnectionError / retries exceeded）是
                 # 网络抖动，不是号死 —— 这种原样抛出（worker 当可重试 → 留待用），
                 # 只有「换了 N 条代理全部明确 106」才按 登录受限 进失败页。
-                _pxs = _load_106_proxies()
-                if _pxs:
+                _live = _live_106_proxies()
+                if _live:
                     last = e
                     _cands = []
                     _cached = _PX_OK.get(account)
-                    if _cached:
+                    if _cached and _cached in _live:
                         _cands.append(_cached)
-                    _cands += _rot_106_proxies(6)
+                    for _px in _rot_106_proxies(6):
+                        if _px in _live and _px not in _cands:
+                            _cands.append(_px)
                     for _px in _cands:
-                        if not _proxy_reachable(_px):
-                            continue
                         try:
                             _r = _orig_login(
                                 account, password,
@@ -355,6 +405,8 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     # worker 会把它当可重试 → 号留在待用，下一轮换别的代理再试；
                     # 绝不进 failed 页（用户手动从失败页导入回待用的号尤其不能被再判死）。
                     raise sp_flow.FlowError('网关拒登 %s' % str(last)[-30:])
+                # 代理池里一条都不可达（或列表为空）→ 直接非硬错留待用，
+                # 不再逐条 4s 超时把 worker 拖死
                 raise sp_flow.FlowError('网关拒登 %s' % str(e)[-30:])
             if _is_fatal_login_error(e):
                 raise
