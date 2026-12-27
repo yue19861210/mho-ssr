@@ -110,8 +110,9 @@ def _is_dead_account_error(exc):
     t = str(exc)
     if not any(m in t for m in FATAL_MARKERS):
         return False
-    if 'gateway login rejected' in t or '网关拒登' in t:
-        return False
+    # 12-27 用户：「网关被拒直接转失败啊，怎么还是卡着的」——
+    # 106 不再留待用反复试，直接判死进失败页（要再试可从失败页转回待用，
+    # 转回时 last_error 会被清空，下次照样重跑一遍）。
     return True
 
 
@@ -404,7 +405,7 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
         # 本轮已经验过：直连 106、代理也没过 → 立刻跳过（worker 会把它留在待用、
         # 去捡下一个号）。不这样，同一个号会被 worker 重试 5 轮，每轮又跑一遍
         # 直连 106，100 个 worker 全耗在这批号上，整晚一个都跑不完。
-        raise sp_flow.FlowError('网关拒登 (本轮已跳过)')
+        raise sp_flow.FlowError('登录受限: 网关拒登 (本轮已跳过)')
     while i < tries:
         if i and time.time() - _t0 > 150.0:
             # 墙钟兜底：任何情况下一个号在 login 里最多耗 150 秒就该结束
@@ -456,10 +457,10 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                         _BAD_106[account] = True
                     except Exception:
                         pass
-                    raise sp_flow.FlowError('网关拒登 %s' % str(last)[-30:])
+                    raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
                 # 代理池里一条都不可达（或列表为空）→ 直接非硬错留待用，
                 # 不再逐条 4s 超时把 worker 拖死
-                raise sp_flow.FlowError('网关拒登 %s' % str(e)[-30:])
+                raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(e)[-30:])
             if _is_fatal_login_error(e):
                 raise
             last = e
@@ -492,6 +493,11 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                 continue
             time.sleep(2)
     if last is not None:
+        # 150 秒墙钟到点 break / 其它退出路径：如果最后一个是 106，必须带上
+        # 「登录受限」前缀，worker 才会把它判成硬错、直接进失败页
+        # （worker 的 _hard 只认「登录受限 / PASSPORT_APP_ACCOUNT / 密码错误」）。
+        if 'gateway login rejected' in str(last) or '网关拒登' in str(last):
+            raise sp_flow.FlowError('登录受限: 网关拒登 %s' % str(last)[-30:])
         raise last
     raise sp_flow.FlowError('登录失败: 未知错误')
 
@@ -1146,7 +1152,7 @@ def _lease_start(self, workers):
     except Exception:
         pass
     try:
-        _rev = revive_106_accounts(self.store)
+        _rev = 0   # 12-27：106 直接进失败页，不再自动复活（要重试从界面转回待用）
         if _rev:
             _m3 = '%d 个上次被网关拒登(106)的号放回待用（那是本机出口 IP 被拉黑，不是死号）' % _rev
             _log('自检: ' + _m3)
