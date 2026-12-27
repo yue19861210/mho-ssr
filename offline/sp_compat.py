@@ -268,36 +268,73 @@ def _proxy_reachable(px, timeout=4.0):
 
 
 _LIVE_CACHE = {}
+_LIVE_LOCK = threading.Lock()
+_LIVE_PROBING = [False]
 
 
-def _live_106_proxies(limit=8):
-    """返回当前「可达」的代理列表（按 proxy_106.txt 顺序，最多 limit 条）。
-
-    12-26：76 条里只剩 2 条活着时，串行探测 76 条 ×4s = 300s，会把 worker 全卡住。
-    改成线程池并行探（最多 16 线程），结果缓存 60 秒。
-    """
-    now = time.time()
-    hit = _LIVE_CACHE.get('v')
-    if hit is not None and now - hit[0] < 60 and len(hit[1]) >= 0:
-        # 只有当下真的还有活代理才直接复用；空列表也缓存（避免反复 300s 探测）
-        return list(hit[1])
-    pxs = _load_106_proxies()
-    if not pxs:
-        return []
+def _probe_live_sync(pxs):
     ok = []
     try:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(16, len(pxs))) as ex:
+        with ThreadPoolExecutor(max_workers=min(8, len(pxs))) as ex:
             for px, good in zip(pxs, ex.map(_proxy_reachable, pxs)):
                 if good:
                     ok.append(px)
     except Exception:
         ok = [p for p in pxs if _proxy_reachable(p)]
+    return ok
+
+
+def _probe_live_bg(pxs):
     try:
-        _LIVE_CACHE['v'] = (now, list(ok))
+        ok = _probe_live_sync(pxs)
+        _LIVE_CACHE['v'] = (time.time(), list(ok))
     except Exception:
         pass
-    return ok[:limit] if limit else ok
+    finally:
+        try:
+            with _LIVE_LOCK:
+                _LIVE_PROBING[0] = False
+        except Exception:
+            pass
+
+
+def _live_106_proxies(limit=8):
+    """返回当前「可达」的代理列表（按 proxy_106.txt 顺序，最多 limit 条）。
+
+    12-27：昨晚 001/012 又"卡住"的根因找到了 —— 这里原来是「谁调用谁探测」：
+    100 个 worker 同时进 106 分支，缓存刚好过期 → 100 × 16 线程 = 1600 条 TCP
+    同时在探 130 条代理，家用宽带 NAT 表直接打满（连 1.1.1.1 都超时），
+    于是每台机器每隔 60 秒就"全网卡死"一轮，号全在原地转圈，一个都跑不完。
+
+    改成「单飞 + 后台刷新」：
+      · 缓存有效 → 立刻返回；
+      · 缓存过期 → 只让【一个】后台线程去探（最多 8 线程），其它 worker
+        立刻拿旧的可用列表继续干活，绝不等；
+      · 第一次还没探测过 → 直接返回清单开头几条（danted 排第一，实测最稳）。
+    任何情况下 100 个 worker 都不会再同时开探测 socket。
+    """
+    now = time.time()
+    hit = _LIVE_CACHE.get('v')
+    if hit is not None and now - hit[0] < 60:
+        return list(hit[1])[:limit] if limit else list(hit[1])
+    pxs = _load_106_proxies()
+    if not pxs:
+        return []
+    # 过期 / 没探过 → 只放一个后台探测
+    try:
+        with _LIVE_LOCK:
+            if not _LIVE_PROBING[0]:
+                _LIVE_PROBING[0] = True
+                t = threading.Thread(target=_probe_live_bg, args=(list(pxs),), daemon=True)
+                t.start()
+    except Exception:
+        pass
+    if hit is not None:
+        # 有旧结果就用旧的（服务立刻恢复，不等探测）
+        return list(hit[1])[:limit] if limit else list(hit[1])
+    # 连旧结果都没有：直接来清单前几条，别等
+    return pxs[:limit] if limit else list(pxs)
 
 
 def _gateway_host_port():
@@ -310,6 +347,7 @@ def _gateway_host_port():
 _GATEWAY_HOST, _GATEWAY_PORT = _gateway_host_port()
 
 _PX_OK = {}
+_BAD_106 = {}   # 本轮已确认「直连 106 + 代理也过不了」的号 → 本轮不再重复试
 _rot_lock = threading.Lock()
 _rot_i = [0]
 
@@ -362,6 +400,11 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
     downgraded = 0
     _net_fails = 0
     _t0 = time.time()
+    if account in _BAD_106:
+        # 本轮已经验过：直连 106、代理也没过 → 立刻跳过（worker 会把它留在待用、
+        # 去捡下一个号）。不这样，同一个号会被 worker 重试 5 轮，每轮又跑一遍
+        # 直连 106，100 个 worker 全耗在这批号上，整晚一个都跑不完。
+        raise sp_flow.FlowError('网关拒登 (本轮已跳过)')
     while i < tries:
         if i and time.time() - _t0 > 150.0:
             # 墙钟兜底：任何情况下一个号在 login 里最多耗 150 秒就该结束
@@ -387,7 +430,7 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     _cached = _PX_OK.get(account)
                     if _cached and _cached in _live:
                         _cands.append(_cached)
-                    for _px in _rot_106_proxies(6):
+                    for _px in _rot_106_proxies(2):
                         if _px in _live and _px not in _cands:
                             _cands.append(_px)
                     for _px in _cands:
@@ -409,6 +452,10 @@ def login_fast_fail(account, password, timeout_tries=15, login_proxy=None,
                     # 抛 【非硬错】的 FlowError（不带「登录受限」「PASSPORT_APP_ACCOUNT」），
                     # worker 会把它当可重试 → 号留在待用，下一轮换别的代理再试；
                     # 绝不进 failed 页（用户手动从失败页导入回待用的号尤其不能被再判死）。
+                    try:
+                        _BAD_106[account] = True
+                    except Exception:
+                        pass
                     raise sp_flow.FlowError('网关拒登 %s' % str(last)[-30:])
                 # 代理池里一条都不可达（或列表为空）→ 直接非硬错留待用，
                 # 不再逐条 4s 超时把 worker 拖死
@@ -1054,6 +1101,10 @@ def _lease_start(self, workers):
                 self.game_pool = proxy_ips.filter_one_per_ip(self.game_pool)
             except Exception:
                 pass
+    try:
+        _BAD_106.clear()
+    except Exception:
+        pass
     try:
         _refresh_old_pool(self)
     except Exception:
