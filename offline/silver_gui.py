@@ -919,7 +919,22 @@ class MainWindow(QMainWindow):
     def _load_settings(self):
         try:
             if os.path.isfile(self._settings_path):
-                d = json.load(open(self._settings_path, encoding='utf-8'))
+                # 12-27 004：设置文件被写成半截/空（非原子写 + 更新/强杀撞上）→ json.load 抛异常
+                # 被 except 吞掉 → 界面全变默认值，用户一关窗口就把默认值写回去，配置永久丢失。
+                # 这里加一层：读失败就试 .bak，再没有就什么都不改（保持当前界面值）。
+                try:
+                    d = json.load(open(self._settings_path, encoding='utf-8'))
+                except Exception:
+                    d = None
+                    for _b in (self._settings_path + '.bak',):
+                        try:
+                            if os.path.isfile(_b):
+                                d = json.load(open(_b, encoding='utf-8'))
+                                break
+                        except Exception:
+                            d = None
+                    if d is None:
+                        raise
                 self.sp_threads.setValue(int(d.get('threads', 2)))
                 self.sp_limit.setValue(int(d.get('limit', 0)))
                 idx = self.cb_server.findText(str(d.get('server', '亚服')))
@@ -998,7 +1013,18 @@ class MainWindow(QMainWindow):
                 'login_proxy_api': self.ed_login_proxy_api.text().strip(),
                 'proxy_batch': self.sp_proxy_batch.value(),
             }
-            json.dump(d, open(self._settings_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+            # 原子写：先写 .tmp 再 os.replace，且留一份 .bak。
+            # 12-27 004 就是因为「打开即截断」碰上更新/强杀，gui_settings.json 变全空。
+            _tmp = self._settings_path + '.tmp'
+            with open(_tmp, 'w', encoding='utf-8') as _f:
+                json.dump(d, _f, ensure_ascii=False, indent=1)
+            try:
+                if os.path.isfile(self._settings_path):
+                    import shutil as _sh
+                    _sh.copyfile(self._settings_path, self._settings_path + '.bak')
+            except Exception:
+                pass
+            os.replace(_tmp, self._settings_path)
             self._sync_machine_txt()
         except Exception:
             pass
