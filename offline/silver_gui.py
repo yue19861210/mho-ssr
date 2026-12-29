@@ -827,6 +827,17 @@ class MainWindow(QMainWindow):
         self.ed_search.setClearButtonEnabled(True)
         self.ed_search.textChanged.connect(self._on_search_changed)
         sb.addWidget(self.ed_search, 1)
+        self.btn_usable = QPushButton('筛出可用号')
+        self.btn_usable.setFixedHeight(24)
+        self.btn_usable.setFont(QtGui.QFont('Microsoft YaHei', 9))
+        self.btn_usable.setToolTip(
+            '在「失败账号」页里找出其实还能用的号并选中：\n'
+            '· 注册/创角成功过（有角色ID 或 平台UID）\n'
+            '· 失败原因不是终态（不是封号1063 / 账号不存在40 / 密码错45）\n'
+            '这类号多半是网络抖动、106 网关拒登、手动停止被推进失败页的，\n'
+            '选中后 右键 → 转移至 → 待用账号 就能重跑。')
+        self.btn_usable.clicked.connect(self.on_pick_usable_failed)
+        sb.addWidget(self.btn_usable)
         self.lb_hint = QLabel('')
         self.lb_hint.setStyleSheet('color:#4a9;')
         sb.addWidget(self.lb_hint)
@@ -1074,6 +1085,79 @@ class MainWindow(QMainWindow):
         for k, b in self._filter_btns.items():
             b.setChecked(k == key)
         self.refresh_table()
+
+    # ---------------------------------------------- 失败页筛出「还可用」的号
+    # 用户 2026-12-29：失败账号里有已经注册成功、创过角的号（网络抖动 / 106 /
+    # 手动停止被推进失败页），想一键挑出来转回待用重跑。
+    # 判定「可用」= 有角色ID 或 平台UID（证明真的创过角），且失败原因不是终态
+    # （不是封号 1063 / 账号不存在 40 / 密码错 45）。
+    _USABLE_TERMINAL = ('BANNED', '1063', 'ACCOUNT_NOT_EXIST', 'code=40',
+                        '账号不存在', 'code=45', '账号或密码错误', '密码错误')
+
+    def _usable_failed_keys(self):
+        """返回失败桶里「还可用」的账号 key 列表（不依赖 Qt，方便自测）。"""
+        out = []
+        try:
+            items = list(self.store.all_states())
+        except Exception:
+            return out
+        for k, st in items:
+            try:
+                if (st.get('bucket') or '') != 'failed':
+                    continue
+                if not ((st.get('roleId') or '').strip()
+                        or (st.get('sdkUid') or '').strip()):
+                    continue
+                le = str(st.get('last_error') or '')
+                if any(m in le for m in self._USABLE_TERMINAL):
+                    continue
+                out.append(k)
+            except Exception:
+                continue
+        return out
+
+    def on_pick_usable_failed(self):
+        """按钮「筛出可用号」：切到失败页并选中所有还可用的号。"""
+        if not self.store:
+            return
+        keys = self._usable_failed_keys()
+        # 失败页总数 / 有角色数（给用户一个明确交代：为什么是 0）
+        n_fail = n_role = 0
+        for k, st in self.store.all_states():
+            if (st.get('bucket') or '') != 'failed':
+                continue
+            n_fail += 1
+            if (st.get('roleId') or '').strip() or (st.get('sdkUid') or '').strip():
+                n_role += 1
+        self._set_filter('failed')
+        if not keys:
+            self.lb_hint.setText('失败页没有可用号')
+            self.append_log(
+                '筛出可用号：0 个。失败页共 %d 个，其中「有角色ID」的只有 %d 个，'
+                '而且都是封号/账号不存在（不可用）；其余 %d 个是没创过角的空壳。'
+                % (n_fail, n_role, n_fail - n_role))
+            return
+        rows = []
+        for k in keys:
+            r = self.model.row_of(k)
+            if r >= 0:
+                rows.append(r)
+        try:
+            if rows:
+                sel = QtCore.QItemSelection()
+                for r in rows:
+                    sel.select(self.model.index(r, 0),
+                               self.model.index(r, len(COLS) - 1))
+                self.table.selectionModel().select(
+                    sel, QtCore.QItemSelectionModel.ClearAndSelect)
+                self.table.scrollTo(self.model.index(rows[0], 0))
+        except Exception as e:
+            self.append_log('筛出可用号（选中）失败: %s' % e)
+        self.lb_hint.setText('可用 %d' % len(keys))
+        self.append_log(
+            '筛出可用号：%d 个（有角色ID/平台UID 且 不是封号/账号不存在），'
+            '已选中 → 右键「转移至 → 待用账号」即可重跑'
+            '（失败页共 %d 个，其中带角色的 %d 个）' % (len(keys), n_fail, n_role))
 
     def _on_search_changed(self, text):
         # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。

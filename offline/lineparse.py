@@ -18,12 +18,21 @@ import re
 
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 URL_RE = re.compile(r'^https?://', re.I)
+# 建角成功行：mail----game_pw----mail_pw----sdkUid----roleId
+# sdkUid 是 24 位大写字母数字（实测 2Q973KEN1N83GNX4BMM5681001）
+SDK_RE = re.compile(r'^[0-9A-Z]{16,32}$')
 
 
-def _rec(mail, game_pw='', mail_pw='', client_id='', refresh='', aux='', aux_pw=''):
-    return {'mail': mail.strip().lower(), 'password': game_pw, 'mail_password': mail_pw,
-            'mail_client_id': client_id, 'mail_refresh_token': refresh,
-            'aux_mail': aux, 'aux_mail_password': aux_pw}
+def _rec(mail, game_pw='', mail_pw='', client_id='', refresh='', aux='', aux_pw='',
+         sdk_uid='', role_id=''):
+    d = {'mail': mail.strip().lower(), 'password': game_pw, 'mail_password': mail_pw,
+         'mail_client_id': client_id, 'mail_refresh_token': refresh,
+         'aux_mail': aux, 'aux_mail_password': aux_pw}
+    if sdk_uid:
+        d['sdkUid'] = sdk_uid
+    if role_id:
+        d['roleId'] = role_id
+    return d
 
 
 def _is_url(s):
@@ -69,10 +78,14 @@ def parse_any(line):
         return _rec(mail, game_pw=parts[1], mail_pw=parts[2])
 
     # 5 段：mail----game_pw----mail_pw----client_id----refresh_token
+    # 或 建角成功行：mail----game_pw----mail_pw----sdkUid----roleId
     if n == 5:
         if _is_uuid(parts[3]):
             return _rec(mail, game_pw=parts[1], mail_pw=parts[2],
                         client_id=parts[3], refresh=parts[4])
+        if SDK_RE.match(parts[3]) and parts[4].isdigit():
+            return _rec(mail, game_pw=parts[1], mail_pw=parts[2],
+                        sdk_uid=parts[3], role_id=parts[4])
         if _is_url(parts[3]):
             return _rec(mail, game_pw=parts[1], mail_pw=parts[2])
         return _rec(mail, game_pw=parts[1], mail_pw=parts[2])

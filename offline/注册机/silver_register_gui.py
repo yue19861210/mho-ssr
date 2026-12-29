@@ -174,7 +174,11 @@ class RegisterThread(QtCore.QThread):
                         st = rec.get('status')
                         if st == 'ok':
                             ok += 1
-                            AR.append_ok(rec['mail'], mail_pw, rec.get('password'))
+                            if rec.get('role'):
+                                AR.append_role_ok(rec['mail'], mail_pw, rec.get('password'),
+                                                   role=rec.get('role'), sdk_uid=rec.get('sdkUid'))
+                            else:
+                                AR.append_ok(rec['mail'], mail_pw, rec.get('password'))
                             self.sig_log.emit('[%d/%d] OK  %s  %s  (出口 %s)' % (
                                 done_n, total, rec['mail'], rec.get('password'),
                                 rec.get('proxy') or '直连'))

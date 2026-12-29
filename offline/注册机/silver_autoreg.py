@@ -738,17 +738,60 @@ def register_one(mailbox, dry_run=False, proxy=None):
             rec['status'] = 'proxy_fail' if used_px else 'net_fail'
             rec['detail'] = last_err
             return rec, None
-    rec['register'] = {'code': r2.get('code'), 'message': r2.get('message')}
-    if r2.get('code') == 0 and isinstance(r2.get('data'), dict):
-        d = r2['data']
-        rec['status'] = 'ok'
-        rec['sdkUid'] = d.get('sdkUid')
-        rec['channelUid'] = d.get('channelUid')
-        rec['passportId'] = d.get('passportId')
-    else:
-        rec['status'] = 'register_fail'
-        rec['detail'] = json.dumps(r2, ensure_ascii=False)[:300]
+    # ---- 注册成功后再建角色 -------------------------------------------------
+    # 2026-12-29：只注册 = passport 有号、游戏世界没角色（"空壳"）。
+    # 空壳第一次网关登录要建角，而建角按出口 IP 限额度（每出口 3~5 个），
+    # 额度用完后面全 106。所以注册成功立刻在这里建好角色 —— 这样产出的
+    # 号和"跑过号"的老号一样有 roleId，跳过后面的建角配额。
+    if not dry_run:
+        made = make_role(rec)
+        rec['role'] = made.get('role')
+        rec['role_level'] = made.get('level')
+        rec['role_err'] = made.get('err')
+        if made.get('err'):
+            rec['status'] = 'gate_106' if '106' in made['err'] else 'role_fail'
+            rec['detail'] = made['err'][:200]
     return rec, mail_pw
+
+
+def make_role(rec, wait=90):
+    """用离线客户端的 run_flow 建角色（自动建角 10022/10020 + 进世界）。
+
+    run_flow 第一次网关登录发现没角色会自动调 _create_character，
+    所以不要直接调 _create_character（单独发 10022 网关不受理，实测
+    "服务器拒绝了所有候选名字"）。
+
+    先用一次单次尝试的 sp_flow.login 做快速 106 预检（约 7 秒）；
+    106 直接返回，不让 run_flow 内部重试烧 160 秒（按出口 IP 的建角
+    配额没恢复时，重试多少次都一样 106）。
+    返回 {'role':..., 'level':..., 'err':...}
+    """
+    out = {'role': None, 'level': None, 'err': None}
+    try:
+        import sp_flow
+    except Exception as e:
+        out['err'] = 'import sp_flow: %s' % str(e)[:80]
+        return out
+    t0 = time.time()
+    try:
+        sp_flow.login(rec['mail'], password_for(rec), timeout_tries=1)
+    except Exception as e:
+        out['err'] = '%s: %s' % (type(e).__name__, str(e)[:140])
+        out['secs'] = round(time.time() - t0, 1)
+        return out
+    try:
+        r = sp_flow.run_flow(rec['mail'], password_for(rec),
+                             do_mail=False, do_signin=False,
+                             skip_mainline=True, do_gacha=False,
+                             server='亚服', on_progress=lambda k, m: None)
+        out['role'] = (r or {}).get('role')
+        out['level'] = (r or {}).get('level')
+        if not out['role']:
+            out['err'] = 'no role in run_flow result'
+    except Exception as e:
+        out['err'] = '%s: %s' % (type(e).__name__, str(e)[:140])
+    out['secs'] = round(time.time() - t0, 1)
+    return out
 
 
 def verify(rec):
@@ -782,6 +825,34 @@ def append_ok(mail, mail_pw=None, game_pw=None):
             os.makedirs(SILVER_STORE, exist_ok=True)
             with open(os.path.join(SILVER_STORE, '_incoming.txt'), 'a', encoding='utf-8') as f:
                 f.write('%s----%s----%s\n' % (mail, gpw, mail_pw or ''))
+        except Exception:
+            pass
+
+
+def append_role_ok(mail, mail_pw=None, game_pw=None, role=None, sdk_uid=None, level=None):
+    """建角成功后的落盘：写 registered.txt / registered_mailtm.txt / _incoming.txt。
+
+    和 append_ok 的区别：多写 sdkUid/roleId —— 离线客户端 _drain_incoming 捡到
+    带 sdkUid 的行就会直接把它当「有角色的号」，不会再走建角配额。
+    """
+    gpw = game_pw or PASSWORD
+    with _lock:
+        os.makedirs(OUT, exist_ok=True)
+        with open(os.path.join(OUT, 'registered.txt'), 'a', encoding='utf-8') as f:
+            f.write('%s----%s\n' % (mail, gpw))
+        if role:
+            with open(os.path.join(OUT, 'registered_roles.txt'), 'a', encoding='utf-8') as f:
+                f.write('%s----%s----%s----%s\n' % (mail, gpw, sdk_uid or '', role))
+        try:
+            os.makedirs(SILVER_STORE, exist_ok=True)
+            p = os.path.join(SILVER_STORE, '_incoming.txt')
+            with open(p, 'a', encoding='utf-8') as f:
+                if role:
+                    # 5 段：mail----gamepw----mailpw----sdkUid----roleId
+                    f.write('%s----%s----%s----%s----%s\n' % (
+                        mail, gpw, mail_pw or '', sdk_uid or '', role))
+                else:
+                    f.write('%s----%s----%s\n' % (mail, gpw, mail_pw or ''))
         except Exception:
             pass
 
@@ -907,7 +978,11 @@ def main():
             if st in ('ok', 'dry_run'):
                 ok += 1
                 if st == 'ok':
-                    append_ok(rec['mail'], mail_pw, rec.get('password'))
+                    if rec.get('role'):
+                        append_role_ok(rec['mail'], mail_pw, rec.get('password'),
+                                       role=rec.get('role'), sdk_uid=rec.get('sdkUid'))
+                    else:
+                        append_ok(rec['mail'], mail_pw, rec.get('password'))
                     ok_mails.append((rec['mail'], rec.get('password')))
                 log('[%d/%d] %s %s' % (i, a.count, rec['mail'], st))
             else:
