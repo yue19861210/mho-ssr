@@ -199,6 +199,21 @@ class RegisterThread(QtCore.QThread):
 
         ok = fail = 0
         mb = self.mailbox or AR.TempMailPlus()
+        # 秒连过滤放到线程里做（不挡 UI）。点开始后界面立刻有反馈。
+        try:
+            _pool = list(AR._PROXY_LIST or [])
+            if _pool:
+                self.sig_log.emit('出口秒连过滤中（%d 条）…' % len(_pool))
+                _alive = AR.quick_tcp_filter(_pool, timeout=1.2, workers=200)
+                if len(_alive) < len(_pool):
+                    self.sig_log.emit('出口秒连过滤：%d → %d（端口死的先跳过）' % (len(_pool), len(_alive)))
+                if not _alive:
+                    _alive = _pool
+                    self.sig_log.emit('秒连全部超时：保留 %d 条原样（可能是网络抖）' % len(_alive))
+                AR._PROXY_LIST = _alive
+                AR._PROXY_BAD = {}
+        except Exception as _e:
+            self.sig_log.emit('秒连过滤异常（忽略，直接用全部出口）: %s' % str(_e)[:80])
 
         def work(_):
             px = AR.pick_proxy()
@@ -580,21 +595,12 @@ class RegisterWindow(QWidget):
             mailbox = AR.build_mailbox('selfhost', url, dom, selfhost_token=tok,
                                        count_hint=self.sp_count.value())
 
-        # 启动前把端口不通的先剔掉（秒连，1~2 秒）
+        # 点开始：立刻把池子放上去、立刻起线程（秒连过滤挪到线程里做）。
+        # 以前这里在 UI 线程上跑 quick_tcp_filter（每条最多 1.2s），代理多的时候
+        # 点下去十几秒没任何动静 —— 看起来就是「点了开始没反应」。
         raw_pool = parse_proxy_lines(self.ed_proxy.toPlainText())
-        if raw_pool:
-            alive = AR.quick_tcp_filter(raw_pool, timeout=1.2, workers=200)
-            if len(alive) < len(raw_pool):
-                self.append_log('出口秒连过滤：%d → %d（端口死的先跳过）' % (len(raw_pool), len(alive)))
-            if not alive:
-                # 秒连全灭 → 别把池子清空（会显示「代理 0 个」直接停）。原样保留，跑起来再说。
-                alive = list(raw_pool)
-                self.append_log('秒连全部超时：保留 %d 条原样（可能是网络抖）' % len(alive))
-            AR._PROXY_LIST = alive
-            AR._PROXY_BAD = {}
-        else:
-            AR._PROXY_LIST = []
-            AR._PROXY_BAD = {}
+        AR._PROXY_LIST = list(raw_pool)
+        AR._PROXY_BAD = {}
 
         self.thread = RegisterThread(self.sp_count.value(), self.sp_workers.value(),
                                      mailbox, self)
