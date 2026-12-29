@@ -1,5 +1,5 @@
 {
- "ver": "20261229-205527",
+ "ver": "20261229-214335",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -31,12 +31,12 @@
    "size": 403
   },
   "注册机/silver_autoreg.py": {
-   "sha256": "a5089fcea5ccb0b208474fd3e8cb3a6e8eb39906ae84be769eacdcf2973f36a2",
-   "size": 46346
+   "sha256": "6c0f2443f823a9f78d26da45350f57e6dea80dd0097586006ea8ebe6781ea85b",
+   "size": 47551
   },
   "注册机/silver_register_gui.py": {
-   "sha256": "a5fc551c59cdc1338937b873b9bc811cac7ec2bc142988cce95d2736fec0f85b",
-   "size": 31044
+   "sha256": "5ec4c20cb5a84db96acad444648a446b9aa1a0042e95247cefe131f8d60f58f6",
+   "size": 34614
   },
   "注册机/batch_existing.py": {
    "sha256": "be64d94c3c74fb2ccfb5b62a32fcd08fdb294f87701b4c0a5f56c42ba2579541",
@@ -51,8 +51,8 @@
    "size": 3280
   },
   "注册机/netfix.py": {
-   "sha256": "2993e671a5a68da7fa97bb1fc814c9ab58e9209c657197bc1bfe4e120b6d864d",
-   "size": 9782
+   "sha256": "ba8cb86d705835854dc7c4b79e18e41a0245f207fe13bd31dfd25c5261acc66a",
+   "size": 11640
   },
   "注册机/mailtm_viewer.py": {
    "sha256": "290a3d55bce478c2bc3ed974d967c49b0b737ef05819f93f8ccaf18cc32c320a",

@@ -36,25 +36,93 @@ except Exception:
     pass
 
 
-def parse_proxy_lines(text):
-    out = []
-    for ln in (text or '').splitlines():
-        ln = ln.strip()
-        if not ln or ln.startswith('#'):
+def _norm_proxy_line(ln):
+    """一条代理文本 → socks5h://...；认不出返回 ''。
+
+    支持的写法（用户粘贴的各种）：
+        1.2.3.4:1080
+        socks5://1.2.3.4:1080  /  socks5://u:p@1.2.3.4:1080
+        1.2.3.4|1080|账号|密码      （账号密码可空：1.2.3.4|1080 或 1.2.3.4|1080||）
+        1.2.3.4:1080:账号:密码
+        账号:密码@1.2.3.4:1080
+    统一输出 socks5h://（远端 DNS）：本机/机房 DNS 常把 elementagames 解析到
+    一个连不上的 IP，走 socks5:// 本地解析必失败（safeLogin 连续 3 次被断开）。
+    """
+    import re as _re
+    if not ln:
+        return ''
+    ln = ln.strip().replace('｜', '|').replace('：', ':').replace('\u3000', ' ').strip()
+    if not ln or ln.startswith('#'):
+        return ''
+
+    def _okport(p):
+        return bool(p) and p.isdigit() and 0 < int(p) < 65536
+
+    if '://' in ln:
+        scheme, rest = ln.split('://', 1)
+        scheme = scheme.lower()
+        if scheme not in ('socks5', 'socks5h', 'socks'):
+            return ''
+        rest = rest.strip().rstrip('/')
+        if '|' in rest:
+            parts = [x.strip() for x in rest.split('|')]
+            if len(parts) >= 2 and _okport(parts[1]):
+                u = parts[2] if len(parts) > 2 else ''
+                pw = parts[3] if len(parts) > 3 else ''
+                return ('socks5h://%s:%s@%s:%s' % (u, pw, parts[0], parts[1])) if (u or pw) \
+                    else ('socks5h://%s:%s' % (parts[0], parts[1]))
+            return ''
+        return 'socks5h://' + rest
+
+    if '|' in ln:
+        parts = [x.strip() for x in ln.split('|')]
+        if len(parts) >= 2 and _okport(parts[1]):
+            u = parts[2] if len(parts) > 2 else ''
+            pw = parts[3] if len(parts) > 3 else ''
+            return ('socks5h://%s:%s@%s:%s' % (u, pw, parts[0], parts[1])) if (u or pw) \
+                else ('socks5h://%s:%s' % (parts[0], parts[1]))
+        return ''
+
+    # 账号:密码@IP:端口
+    m = _re.match(r'^([^:@\s]+):([^@\s]*)@([^:\s]+):(\d+)$', ln)
+    if m and _okport(m.group(4)):
+        return 'socks5h://%s:%s@%s:%s' % (m.group(1), m.group(2), m.group(3), m.group(4))
+
+    # IP:端口:账号:密码
+    m = _re.match(r'^([^:\s]+):(\d+):([^:\s]+):(.*)$', ln)
+    if m and _okport(m.group(2)):
+        return 'socks5h://%s:%s@%s:%s' % (m.group(3), m.group(4), m.group(1), m.group(2))
+
+    # IP:端口
+    m = _re.match(r'^([^:\s]+):(\d+)$', ln)
+    if m and _okport(m.group(2)):
+        return 'socks5h://%s:%s' % (m.group(1), m.group(2))
+
+    # 空格分隔：ip port [user pass]
+    parts = ln.split()
+    if len(parts) >= 2 and _okport(parts[1]):
+        if len(parts) >= 4:
+            return 'socks5h://%s:%s@%s:%s' % (parts[2], parts[3], parts[0], parts[1])
+        return 'socks5h://%s:%s' % (parts[0], parts[1])
+    return ''
+
+
+def parse_proxy_lines_ex(text):
+    """返回 (可用列表, 认不出的原始行列表)。"""
+    good, bad = [], []
+    for raw in (text or '').splitlines():
+        if not raw.strip() or raw.strip().startswith('#'):
             continue
-        if '|' in ln and ln.count('|') == 3:
-            ip, port, user, pwd = [x.strip() for x in ln.split('|')]
-            # 空账号密码给 socks5://ip:port —— 写成 socks5://:@ip:port 有些
-            # 库会解析成空 auth 反而握手失败（这批 12 条大多是空账号）。
-            if user or pwd:
-                out.append('socks5h://%s:%s@%s:%s' % (user, pwd, ip, port))
-            else:
-                out.append('socks5h://%s:%s' % (ip, port))
-        elif '://' in ln:
-            out.append(ln.replace('socks5://', 'socks5h://', 1) if ln.startswith('socks5://') else ln)
-        elif ':' in ln:
-            out.append('socks5h://' + ln)
-    return out
+        u = _norm_proxy_line(raw)
+        if u:
+            good.append(u)
+        else:
+            bad.append(raw.strip())
+    return good, bad
+
+
+def parse_proxy_lines(text):
+    return parse_proxy_lines_ex(text)[0]
 
 
 class RegisterThread(QtCore.QThread):
@@ -375,8 +443,14 @@ class RegisterWindow(QWidget):
             self.ed_sh_token.setText(SH_DEFAULT_TOKEN)
 
     def _on_proxy_text(self):
-        n = len(parse_proxy_lines(self.ed_proxy.toPlainText()))
-        self.lb_proxy.setText('%d 个出口' % n if n else '未设置（直连）')
+        good, bad = parse_proxy_lines_ex(self.ed_proxy.toPlainText())
+        n = len(good)
+        if not n:
+            self.lb_proxy.setText('未设置（直连）')
+        elif bad:
+            self.lb_proxy.setText('%d 个出口（%d 行认不出）' % (n, len(bad)))
+        else:
+            self.lb_proxy.setText('%d 个出口' % n)
         self._sync_proxy_pool()
 
     def _save_proxies(self):
@@ -456,9 +530,16 @@ class RegisterWindow(QWidget):
             # 秒连过滤：端口都不通的先剔掉（不逐个验证协议，几秒出结果）
             self.append_log('代理文件 %d 条，正在秒连过滤…' % len(raw))
             alive = AR.quick_tcp_filter(raw, timeout=1.2, workers=200)
+            if raw and not alive:
+                # 秒连全灭：多半是网络抖（DNS/路由）而不是代理真死。
+                # 保留全部条目，别让「代理 0 个」把这一轮直接废掉。
+                alive = list(raw)
+                self.append_log('秒连全部超时：保留 %d 条原样（可能是网络抖，跑起来再淘汰）' % len(alive))
             self.ed_proxy.setPlainText('\n'.join(alive))
-            self.append_log('载入代理文件: %s（%d 条 → 端口存活 %d）' % (
-                path, len(raw), len(alive)))
+            _good, _bad = parse_proxy_lines_ex(text)
+            self.append_log('载入代理文件: %s（%d 条 → 端口存活 %d%s）' % (
+                path, len(raw), len(alive),
+                '，%d 行格式认不出已跳过：%s' % (len(_bad), _bad[:2]) if _bad else ''))
         except Exception as e:
             QMessageBox.warning(self, '提示', '读取失败: %s' % e)
 
@@ -505,6 +586,10 @@ class RegisterWindow(QWidget):
             alive = AR.quick_tcp_filter(raw_pool, timeout=1.2, workers=200)
             if len(alive) < len(raw_pool):
                 self.append_log('出口秒连过滤：%d → %d（端口死的先跳过）' % (len(raw_pool), len(alive)))
+            if not alive:
+                # 秒连全灭 → 别把池子清空（会显示「代理 0 个」直接停）。原样保留，跑起来再说。
+                alive = list(raw_pool)
+                self.append_log('秒连全部超时：保留 %d 条原样（可能是网络抖）' % len(alive))
             AR._PROXY_LIST = alive
             AR._PROXY_BAD = {}
         else:

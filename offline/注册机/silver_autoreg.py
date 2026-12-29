@@ -507,18 +507,36 @@ _PROXY_COOLDOWN = 60.0   # 秒；到期后自动重新可用，避免池子被�
 _ALLOW_DIRECT_FALLBACK = False   # 出口全挂时是否允许直连兜底（GUI 复选框可开）   # 秒；到期后自动重新可用，避免池子被慢慢耗光后静默退回直连
 
 
-def _tcp_ok(proxy, timeout=1.2):
-    """秒连测试：端口能连上就算活（不验证 SOCKS 协议）"""
+def _tcp_ok(proxy, timeout=1.2, tries=2):
+    """秒连测试：端口能连上就算活（不验证 SOCKS 协议）
+
+    tries=2：第一次超时不代表死（DNS/路由抖一下就超时），再给一次机会。
+    认 socks5h://、socks5://、ip:port、ip|port 四种写法。
+    """
+    host = port = None
     try:
-        rest = proxy.split('://', 1)[1]
+        v = proxy if isinstance(proxy, str) else str(proxy)
+        rest = v.split('://', 1)[1] if '://' in v else v
         if '@' in rest:
             rest = rest.rsplit('@', 1)[1]
-        host, port = rest.rsplit(':', 1)
-        s = socket.create_connection((host, int(port)), timeout=timeout)
-        s.close()
-        return True
+        if '|' in rest:
+            a = rest.split('|')
+            host, port = a[0], a[1]
+        elif ':' in rest:
+            host, port = rest.rsplit(':', 1)
+        else:
+            return False
+        port = int(port)
     except Exception:
         return False
+    for _ in range(max(1, tries)):
+        try:
+            s = socket.create_connection((host, port), timeout=timeout)
+            s.close()
+            return True
+        except Exception:
+            continue
+    return False
 
 
 def quick_tcp_filter(proxies, timeout=1.2, workers=200):
@@ -881,6 +899,17 @@ def make_role(rec, wait=90):
     cands = [c for c in cands if c is not None][:4]
     if not cands:
         cands = [first]
+    # 同一出口两种 scheme 各给一次机会：socks5h 失败自动退 socks5（反之亦然）。
+    # 有的机房/库只认其中一个（12-29：socks5 被本地 DNS 解析骗到假 IP，
+    # 换 socks5h 才通；反过来也有节点只支持 socks5）。
+    _with_scheme = []
+    for c in cands:
+        _with_scheme.append(c)
+        if c.startswith('socks5h://'):
+            _with_scheme.append('socks5://' + c[len('socks5h://'):])
+        elif c.startswith('socks5://'):
+            _with_scheme.append('socks5h://' + c[len('socks5://'):])
+    cands = _with_scheme[:8]
     last_err = None
     for i, px in enumerate(cands):
         # 建角必须走和注册同一个出口（第一个候选就是注册出口）；换出口只是兜底。

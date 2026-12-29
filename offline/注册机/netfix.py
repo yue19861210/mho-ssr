@@ -94,18 +94,59 @@ def _query_one(server, name, timeout=QUERY_TMO):
             pass
 
 
+def _doh_query(host, timeout=4.0):
+    """用 DoH（cloudflare-dns.com，JSON）查 A 记录。
+
+    为什么要有这个：12-29 实测本机 ISP DNS 和 1.1.1.1/8.8.8.8 的 UDP 53
+    都把 login.elementagames.com 答成 129.205.0.1（一个连不上的假 IP），
+    只有 DoH 才给真 IP（43.164.103.111 / 43.164.103.65）。UDP DNS 那
+    四条路全被骗了，所以查到的缓存不能信。
+    """
+    import json as _json
+    import urllib.request as _ur
+    req = _ur.Request(
+        'https://cloudflare-dns.com/dns-query?name=%s&type=A' % host,
+        headers={'Accept': 'application/dns-json', 'User-Agent': 'silver-netfix/1.2'})
+    try:
+        with _ur.urlopen(req, timeout=timeout) as r:
+            j = _json.loads(r.read().decode('utf-8'))
+    except Exception:
+        return []
+    out = []
+    for a in (j.get('Answer') or []):
+        if a.get('type') == 1 and a.get('data'):
+            ip = str(a['data']).strip()
+            if ip and ip not in out:
+                out.append(ip)
+    return out
+
+
+def _looks_like_ip(s):
+    try:
+        socket.inet_aton(str(s).strip())
+        return True
+    except Exception:
+        return False
+
+
 def resolve(host, timeout=QUERY_TMO):
     """自己查公共 DNS，返回去重后的 IP 列表（可能为空）。"""
     host = (host or '').strip().lower()
     if not host:
         return []
     ips = []
-    for s in RESOLVERS:
-        got = _query_one(s, host, timeout)
-        if got:
-            ips += got
-            break        # 一个通了就够了，别串行等四个
-    # 去重保序
+    # 1) DoH 优先（唯一没被 ISP 污染的路）
+    for _ in range(2):
+        ips = _doh_query(host)
+        if ips:
+            break
+    # 2) DoH 不通才退普通 UDP 53
+    if not ips:
+        for s in RESOLVERS:
+            got = _query_one(s, host, timeout)
+            if got:
+                ips += got
+                break
     out = []
     for ip in ips:
         if ip not in out:
@@ -145,6 +186,10 @@ def put(host, ips):
     _save()
 
 
+# 已知被 ISP 污染的假 IP（12-29 实测 login.elementagames.com → 129.205.0.1）
+_POISON = {'129.205.0.1'}
+
+
 def get_cached(host, max_age=TTL):
     with _lock:
         v = _cache.get((host or '').lower())
@@ -152,7 +197,8 @@ def get_cached(host, max_age=TTL):
         return []
     if time.time() - v.get('ts', 0) > max_age:
         return []
-    return list(v.get('ips') or [])
+    ips = [ip for ip in (v.get('ips') or []) if ip not in _POISON]
+    return ips
 
 
 def warm(hosts=('login.elementagames.com',), background=True):
