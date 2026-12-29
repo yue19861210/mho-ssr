@@ -352,9 +352,18 @@ def _gai(host, port, family=0, type=0, proto=0, flags=0):
             return addrs
         # 缓存但 family 不符 → 让它走系统
 
-    # 2) 系统 DNS
+    # 2) 系统 DNS —— 但结果里出现已知污染 IP 就不用（ISP 会把 elementagames
+    #    答成 129.205.0.1，一个连不上的假地址，而且它「解析成功」，会挡住兜底）。
     try:
-        return _orig_gai(host, port, family, type, proto, flags)
+        got = _orig_gai(host, port, family, type, proto, flags)
+        bad = False
+        for it in got:
+            sa = it[4]
+            if isinstance(sa, tuple) and sa and str(sa[0]) in _POISON:
+                bad = True
+                break
+        if not bad:
+            return got
     except socket.gaierror:
         pass
 
