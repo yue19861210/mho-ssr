@@ -1,5 +1,5 @@
 {
- "ver": "20261229-233147",
+ "ver": "20261230-002959",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -51,8 +51,8 @@
    "size": 3280
   },
   "注册机/netfix.py": {
-   "sha256": "db242a2a4eb7275dc55d12fe369ba8b1c05b115a98af94569b52a56a533de05e",
-   "size": 12521
+   "sha256": "38a3c4c49916eac73e460170c9d22b7ff8ddc81126edf69326629d54e83d39e6",
+   "size": 13213
   },
   "注册机/mailtm_viewer.py": {
    "sha256": "290a3d55bce478c2bc3ed974d967c49b0b737ef05819f93f8ccaf18cc32c320a",

@@ -338,6 +338,11 @@ def _mk_addrs(ips, port, family=0, socktype=0, proto=0):
     return out
 
 
+def _is_ea_host(host):
+    """elementagames 的域名：DNS 必须用 DoH 现查（系统 DNS 在部分机房被改）。"""
+    h = (host or '').strip().lower()
+    return h.endswith('elementagames.com') or h.endswith('.elementagames.com')
+
 def _gai(host, port, family=0, type=0, proto=0, flags=0):
     if not host or host.replace('.', '').isdigit() or ':' in (host or ''):
         return _orig_gai(host, port, family, type, proto, flags)
@@ -352,8 +357,19 @@ def _gai(host, port, family=0, type=0, proto=0, flags=0):
             return addrs
         # 缓存但 family 不符 → 让它走系统
 
-    # 2) 系统 DNS —— 但结果里出现已知污染 IP 就不用（ISP 会把 elementagames
-    #    答成 129.205.0.1，一个连不上的假地址，而且它「解析成功」，会挡住兜底）。
+    # 2) elementagames 的域名直接走 DoH，不信系统 DNS。
+    #    有的机器/机房 DNS 把 login.elementagames.com 答成别的 IP（不是 129.205.0.1，
+    #    是"另一个能通但错的地址"），_POISON 拦不住 → safeLogin 连续 3 次被断开。
+    #    DoH 拿到的是权威答案，只在 DoH 完全不通时才退回系统 DNS。
+    if _is_ea_host(host):
+        ips = resolve(host)
+        if ips:
+            put(host, ips)
+            addrs = _mk_addrs(ips, port, family, type, proto)
+            if addrs:
+                return addrs
+
+    # 3) 系统 DNS —— 结果里出现已知污染 IP 就不用
     try:
         got = _orig_gai(host, port, family, type, proto, flags)
         bad = False
@@ -367,7 +383,7 @@ def _gai(host, port, family=0, type=0, proto=0, flags=0):
     except socket.gaierror:
         pass
 
-    # 3) 兜底：自己查公共 DNS
+    # 4) 兜底：自己查公共 DNS
     ips = resolve(host)
     if ips:
         put(host, ips)
