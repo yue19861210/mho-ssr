@@ -504,7 +504,7 @@ _PROXY_LOCK = threading.Lock()
 _PROXY_LIST = []
 _PROXY_BAD = {}          # proxy -> 冷却到期时间戳（time.time() + 冷却秒数）
 _PROXY_COOLDOWN = 60.0   # 秒；到期后自动重新可用，避免池子被慢慢耗光后静默退回直连
-_ALLOW_DIRECT_FALLBACK = True   # 出口全挂时是否允许直连兜底（GUI 复选框可关）   # 秒；到期后自动重新可用，避免池子被慢慢耗光后静默退回直连
+_ALLOW_DIRECT_FALLBACK = False   # 出口全挂时是否允许直连兜底（GUI 复选框可开）   # 秒；到期后自动重新可用，避免池子被慢慢耗光后静默退回直连
 
 
 def _tcp_ok(proxy, timeout=1.2):
@@ -550,6 +550,19 @@ def load_proxies(path=None, quick_filter=True):
             ln = ln.strip()
             if not ln or ln.startswith('#'):
                 continue
+            # 兼容 IP|端口|账号|密码（列表里常见）和裸 IP:端口 —— 统一成 socks5 URL，
+            # 否则 _tcp_ok 和 requests 都不认这种写法（之前 pip/pipe 行全被秒连过滤掉）。
+            if '|' in ln:
+                parts = [x.strip() for x in ln.split('|')]
+                if len(parts) >= 2:
+                    _ip, _port = parts[0], parts[1]
+                    _u = parts[2] if len(parts) > 2 else ''
+                    _p = parts[3] if len(parts) > 3 else ''
+                    out.append('socks5://%s:%s@%s:%s' % (_u, _p, _ip, _port) if (_u or _p)
+                               else 'socks5://%s:%s' % (_ip, _port))
+                continue
+            if '://' not in ln:
+                ln = 'socks5://' + ln
             out.append(ln)
     if quick_filter:
         out = quick_tcp_filter(out)
@@ -576,11 +589,15 @@ def pick_proxy(exclude=None):
     with _PROXY_LOCK:
         good = _alive_locked()
         if not good and _PROXY_LIST:
-            pool = [p for p in _PROXY_LIST if not exclude or p not in exclude]
+            # 只在「没到配额上限」的出口里挑冷却最早结束的；到上限的一律不算
+            pool = [p for p in _PROXY_LIST
+                    if (not exclude or p not in exclude)
+                    and _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
             if pool:
                 return min(pool, key=lambda p: _PROXY_BAD.get(p, 0))
     if exclude:
         good = [p for p in good if p not in exclude]
+    good = [p for p in good if _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
     if not good:
         return None
     return random.choice(good)
@@ -592,6 +609,63 @@ def mark_proxy_bad(p, cooldown=None):
         cd = _PROXY_COOLDOWN if cooldown is None else cooldown
         with _PROXY_LOCK:
             _PROXY_BAD[p] = time.time() + cd
+
+
+# ---- 每出口建角配额记账 ------------------------------------------------
+# 网关给每个出口 IP 的建角额度是 3~5 个号（实测）。这里记「这出口建过几个角」，
+# 到 _PER_EXIT_QUOTA 就把它踢出池子（永久，不是 60 秒冷却）——否则池子里
+# 12 条出口各跑 5 个之后全成 106，白烧一遍。
+_PER_EXIT_QUOTA = 3
+_PROXY_USED = {}          # proxy -> 已建角数
+_QUOTA_FILE = os.path.join(OUT, 'proxy_quota.json')   # 跨进程记账：重启不再重复烧同一出口
+
+
+def _load_quota():
+    """启动时读回记账（进程重启后同一出口已经建过几个角还记得）。"""
+    try:
+        if os.path.isfile(_QUOTA_FILE):
+            with open(_QUOTA_FILE, encoding='utf-8') as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                _PROXY_USED.update({str(k): int(v) for k, v in d.items()})
+    except Exception:
+        pass
+
+
+def _save_quota():
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        tmp = _QUOTA_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(_PROXY_USED, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _QUOTA_FILE)
+    except Exception:
+        pass
+
+
+_load_quota()
+
+
+def bump_proxy_used(p, n=1):
+    """这个出口刚建了 n 个角，记上（同时落盘，重启也记得）。"""
+    if not p:
+        return
+    with _PROXY_LOCK:
+        _PROXY_USED[p] = _PROXY_USED.get(p, 0) + n
+        if _PROXY_USED[p] >= _PER_EXIT_QUOTA:
+            # 配额用完：从池子里摘掉（做成很长冷却 = 本进程内不再用）
+            _PROXY_BAD[p] = time.time() + 10 ** 9
+        _save_quota()
+
+
+def proxy_quota_left(p):
+    with _PROXY_LOCK:
+        return max(0, _PER_EXIT_QUOTA - _PROXY_USED.get(p, 0))
+
+
+def proxy_used_report():
+    with _PROXY_LOCK:
+        return dict(_PROXY_USED)
 
 
 def proxy_pool_alive():
@@ -618,8 +692,9 @@ def _candidate_proxies(first=None, n=6):
         if len(out) >= n:
             break
     if not out and pool:
-        # 全在冷却：按冷却最早结束排序取前 n 个
-        ordered = sorted(pool, key=lambda p: bad.get(p, 0))
+        # 全在冷却：按冷却最早结束排序取前 n 个（已到建角配额上限的不算）
+        usable = [p for p in pool if _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
+        ordered = sorted(usable, key=lambda p: bad.get(p, 0))
         out = ordered[:n]
         if first and first in out:
             out.remove(first)
@@ -644,6 +719,11 @@ def register_one(mailbox, dry_run=False, proxy=None):
     mail_pw = ''
     # ---- 先选出口，再建邮箱：建邮箱用的那个出口，后面发码/注册也用它（1 IP 1 号）
     px = proxy if proxy is not None else pick_proxy()
+    if px is None and _PROXY_LIST and not _ALLOW_DIRECT_FALLBACK:
+        # 池子有出口但全都到建角配额上限（或全挂）→ 不直连，直接停，别烧本机宽带 IP
+        rec['status'] = 'no_proxy'
+        rec['detail'] = '出口全部用完（每出口 %d 个角），不再直连' % _PER_EXIT_QUOTA
+        return rec, None
     if mailbox.name == 'mailtm':
         if _accepts_proxy(mailbox.make):
             addr, mail_pw = mailbox.make(px)
@@ -738,6 +818,18 @@ def register_one(mailbox, dry_run=False, proxy=None):
             rec['status'] = 'proxy_fail' if used_px else 'net_fail'
             rec['detail'] = last_err
             return rec, None
+    rec['register'] = {'code': r2.get('code'), 'message': r2.get('message')}
+    if r2.get('code') == 0 and isinstance(r2.get('data'), dict):
+        d = r2['data']
+        rec['status'] = 'ok'
+        rec['sdkUid'] = d.get('sdkUid')
+        rec['channelUid'] = d.get('channelUid')
+        rec['passportId'] = d.get('passportId')
+    else:
+        rec['status'] = 'register_fail'
+        rec['detail'] = json.dumps(r2, ensure_ascii=False)[:300]
+        return rec, mail_pw
+
     # ---- 注册成功后再建角色 -------------------------------------------------
     # 2026-12-29：只注册 = passport 有号、游戏世界没角色（"空壳"）。
     # 空壳第一次网关登录要建角，而建角按出口 IP 限额度（每出口 3~5 个），
@@ -751,6 +843,9 @@ def register_one(mailbox, dry_run=False, proxy=None):
         if made.get('err'):
             rec['status'] = 'gate_106' if '106' in made['err'] else 'role_fail'
             rec['detail'] = made['err'][:200]
+        elif made.get('role'):
+            # 这个出口的建角配额用掉 1 个（到 _PER_EXIT_QUOTA 自动踢出池子）
+            bump_proxy_used(rec.get('proxy') or '')
     return rec, mail_pw
 
 
@@ -773,8 +868,12 @@ def make_role(rec, wait=90):
         out['err'] = 'import sp_flow: %s' % str(e)[:80]
         return out
     t0 = time.time()
+    # 建角必须走和注册同一个出口：不传 proxy 就变成直连，本机宽带 IP 的
+    # 建角配额早就用完了 → 每个号都 106（实测 out/registered_roles.txt 2→31 行）。
+    px = (rec.get('proxy') or None)
     try:
-        sp_flow.login(rec['mail'], password_for(rec), timeout_tries=1)
+        sp_flow.login(rec['mail'], password_for(rec), timeout_tries=1,
+                      login_proxy=px, game_proxy=px)
     except Exception as e:
         out['err'] = '%s: %s' % (type(e).__name__, str(e)[:140])
         out['secs'] = round(time.time() - t0, 1)
@@ -783,7 +882,8 @@ def make_role(rec, wait=90):
         r = sp_flow.run_flow(rec['mail'], password_for(rec),
                              do_mail=False, do_signin=False,
                              skip_mainline=True, do_gacha=False,
-                             server='亚服', on_progress=lambda k, m: None)
+                             server='亚服', on_progress=lambda k, m: None,
+                             login_proxy=px, game_proxy=px)
         out['role'] = (r or {}).get('role')
         out['level'] = (r or {}).get('level')
         if not out['role']:

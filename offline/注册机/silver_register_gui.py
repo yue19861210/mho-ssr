@@ -44,7 +44,12 @@ def parse_proxy_lines(text):
             continue
         if '|' in ln and ln.count('|') == 3:
             ip, port, user, pwd = [x.strip() for x in ln.split('|')]
-            out.append('socks5://%s:%s@%s:%s' % (user, pwd, ip, port))
+            # 空账号密码给 socks5://ip:port —— 写成 socks5://:@ip:port 有些
+            # 库会解析成空 auth 反而握手失败（这批 12 条大多是空账号）。
+            if user or pwd:
+                out.append('socks5://%s:%s@%s:%s' % (user, pwd, ip, port))
+            else:
+                out.append('socks5://%s:%s' % (ip, port))
         elif '://' in ln:
             out.append(ln)
         elif ':' in ln:
@@ -175,19 +180,28 @@ class RegisterThread(QtCore.QThread):
                         if st == 'ok':
                             ok += 1
                             if rec.get('role'):
+                                # 建角成功：写带 sdkUid/roleId 的行，离线客户端直接认它是"有角色的号"
                                 AR.append_role_ok(rec['mail'], mail_pw, rec.get('password'),
-                                                   role=rec.get('role'), sdk_uid=rec.get('sdkUid'))
+                                                  role=rec.get('role'), sdk_uid=rec.get('sdkUid'))
+                                self.sig_log.emit('[%d/%d] OK  %s  %s  role=%s (出口 %s, 该出口剩 %d 个角)' % (
+                                    done_n, total, rec['mail'], rec.get('password'),
+                                    rec.get('role'), rec.get('proxy') or '直连',
+                                    AR.proxy_quota_left(rec.get('proxy') or '')))
                             else:
                                 AR.append_ok(rec['mail'], mail_pw, rec.get('password'))
-                            self.sig_log.emit('[%d/%d] OK  %s  %s  (出口 %s)' % (
-                                done_n, total, rec['mail'], rec.get('password'),
-                                rec.get('proxy') or '直连'))
+                                self.sig_log.emit('[%d/%d] OK  %s  %s  (出口 %s)' % (
+                                    done_n, total, rec['mail'], rec.get('password'),
+                                    rec.get('proxy') or '直连'))
                         else:
                             fail += 1
                             _why = str(rec.get('error') or rec.get('detail') or '')[:80]
                             self.sig_log.emit('[%d/%d] FAIL %s  %s  %s (出口 %s)' % (
                                 done_n, total, rec.get('mail') or '-', st, _why,
                                 rec.get('proxy') or '直连'))
+                            if st == 'no_proxy':
+                                # 出口全到建角配额上限了：停手，别直连烧本机 IP
+                                self._stop = True
+                                self.sig_log.emit('出口配额全用完：停止。换一批新 IP 再开始。')
                         self.sig_progress.emit(done_n, total)
                     fill()
             finally:
@@ -218,14 +232,14 @@ class RegisterWindow(QWidget):
         bar.addWidget(QLabel('注册数量:'))
         self.sp_count = QSpinBox()
         self.sp_count.setRange(1, 999999)
-        self.sp_count.setValue(10)
+        self.sp_count.setValue(12)   # 12 个出口 × 每出口 3 个角 = 一轮 36 个容量
         self.sp_count.setFixedWidth(70)
         bar.addWidget(self.sp_count)
 
         bar.addWidget(QLabel('并发:'))
         self.sp_workers = QSpinBox()
         self.sp_workers.setRange(1, 256)
-        self.sp_workers.setValue(8)
+        self.sp_workers.setValue(3)   # 并发压低：出口少时别把同一出口瞬间打满
         self.sp_workers.setFixedWidth(52)
         bar.addWidget(self.sp_workers)
 
@@ -262,7 +276,7 @@ class RegisterWindow(QWidget):
         bar.addWidget(self.btn_reregister)
 
         self.cb_fallback = QCheckBox('出口全挂时允许直连兜底')
-        self.cb_fallback.setChecked(True)
+        self.cb_fallback.setChecked(False)   # 默认关：池子挂了就停，别把本机宽带 IP 的建角配额烧掉
         self.cb_fallback.setToolTip('代理全部失败时改用本机直连继续注册（关掉=全挂就放弃）')
         bar.addWidget(self.cb_fallback)
 
