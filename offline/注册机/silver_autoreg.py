@@ -841,18 +841,13 @@ def register_one(mailbox, dry_run=False, proxy=None):
         rec['role_level'] = made.get('level')
         rec['role_err'] = made.get('err')
         if made.get('err'):
-            err = made['err']
-            if '106' in err:
-                rec['status'] = 'gate_106'
-            else:
-                # 注册已经成功（passport 有号、sdkUid 已拿到），只是建角这一步因为
-                # 出口/网络失败（如 safeLogin 被出口拒连）。号本身还能用 —— 当成功
-                # 写盘（3 段空壳行），由离线协议之后跑号时建角，不再当失败丢掉。
-                rec['status'] = 'ok'
-                rec['shell'] = True
-            rec['detail'] = err[:200]
+            rec['status'] = 'gate_106' if '106' in made['err'] else 'role_fail'
+            rec['detail'] = made['err'][:200]
         elif made.get('role'):
-            # 这个出口的建角配额用掉 1 个（到 _PER_EXIT_QUOTA 自动踢出池子）
+            # 建角成功：配额算在真正建了角的那个出口上（可能换过出口）
+            if made.get('proxy'):
+                rec['register_proxy'] = rec.get('proxy') or ''
+                rec['proxy'] = made['proxy']
             bump_proxy_used(rec.get('proxy') or '')
     return rec, mail_pw
 
@@ -864,40 +859,59 @@ def make_role(rec, wait=90):
     所以不要直接调 _create_character（单独发 10022 网关不受理，实测
     "服务器拒绝了所有候选名字"）。
 
-    先用一次单次尝试的 sp_flow.login 做快速 106 预检（约 7 秒）；
-    106 直接返回，不让 run_flow 内部重试烧 160 秒（按出口 IP 的建角
-    配额没恢复时，重试多少次都一样 106）。
-    返回 {'role':..., 'level':..., 'err':...}
+    先用一次单次尝试的 sp_flow.login 做快速 106 预检（约 7 秒），
+    106 直接换出口，不让 run_flow 内部重试烧 160 秒。
+    一个出口不行（106 / 拒连 / 断连）就换下一个出口再试，最多换 4 个。
+    返回 {'role':..., 'level':..., 'err':..., 'proxy': 成功的出口}
     """
-    out = {'role': None, 'level': None, 'err': None}
+    out = {'role': None, 'level': None, 'err': None, 'proxy': None}
     try:
         import sp_flow
     except Exception as e:
         out['err'] = 'import sp_flow: %s' % str(e)[:80]
         return out
     t0 = time.time()
-    # 建角必须走和注册同一个出口：不传 proxy 就变成直连，本机宽带 IP 的
-    # 建角配额早就用完了 → 每个号都 106（实测 out/registered_roles.txt 2→31 行）。
-    px = (rec.get('proxy') or None)
+    first = (rec.get('proxy') or None)
     try:
-        sp_flow.login(rec['mail'], password_for(rec), timeout_tries=1,
-                      login_proxy=px, game_proxy=px)
-    except Exception as e:
-        out['err'] = '%s: %s' % (type(e).__name__, str(e)[:140])
-        out['secs'] = round(time.time() - t0, 1)
-        return out
-    try:
-        r = sp_flow.run_flow(rec['mail'], password_for(rec),
-                             do_mail=False, do_signin=False,
-                             skip_mainline=True, do_gacha=False,
-                             server='亚服', on_progress=lambda k, m: None,
-                             login_proxy=px, game_proxy=px)
-        out['role'] = (r or {}).get('role')
-        out['level'] = (r or {}).get('level')
-        if not out['role']:
-            out['err'] = 'no role in run_flow result'
-    except Exception as e:
-        out['err'] = '%s: %s' % (type(e).__name__, str(e)[:140])
+        cands = _candidate_proxies(first=first, n=5)
+    except Exception:
+        cands = [first]
+    cands = [c for c in cands if c is not None][:4]
+    if not cands:
+        cands = [first]
+    last_err = None
+    for i, px in enumerate(cands):
+        # 建角必须走和注册同一个出口（第一个候选就是注册出口）；换出口只是兜底。
+        try:
+            sp_flow.login(rec['mail'], password_for(rec), timeout_tries=1,
+                          login_proxy=px, game_proxy=px)
+        except Exception as e:
+            last_err = '%s: %s' % (type(e).__name__, str(e)[:140])
+            if '106' in last_err and px:
+                mark_proxy_bad(px)
+            if i + 1 < len(cands):
+                time.sleep(0.3)
+                continue
+            break
+        try:
+            r = sp_flow.run_flow(rec['mail'], password_for(rec),
+                                 do_mail=False, do_signin=False,
+                                 skip_mainline=True, do_gacha=False,
+                                 server='亚服', on_progress=lambda k, m: None,
+                                 login_proxy=px, game_proxy=px)
+            out['role'] = (r or {}).get('role')
+            out['level'] = (r or {}).get('level')
+            if out['role']:
+                out['proxy'] = px
+                out['err'] = None
+                out['secs'] = round(time.time() - t0, 1)
+                return out
+            last_err = 'no role in run_flow result'
+        except Exception as e:
+            last_err = '%s: %s' % (type(e).__name__, str(e)[:140])
+        if i + 1 < len(cands):
+            time.sleep(0.3)
+    out['err'] = last_err
     out['secs'] = round(time.time() - t0, 1)
     return out
 
