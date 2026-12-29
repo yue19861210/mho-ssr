@@ -1,5 +1,5 @@
 {
- "ver": "20261230-002959",
+ "ver": "20261230-010657",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
@@ -31,8 +31,8 @@
    "size": 403
   },
   "注册机/silver_autoreg.py": {
-   "sha256": "5d0a466b118cea4370d9dbd15afc9a3d449a5c6e50630fa1b102b2c0ada44008",
-   "size": 47262
+   "sha256": "6eaf263c2b2adccd05b20ec19df9a9a5309b2686cd49e62b961c2a58ec148103",
+   "size": 48276
   },
   "注册机/silver_register_gui.py": {
    "sha256": "ea75b2df12600e1610cc4df3d453a90fd011df7d1cdb626d5f534d100c018db5",

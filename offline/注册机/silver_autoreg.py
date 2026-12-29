@@ -880,6 +880,27 @@ def make_role(rec, wait=90):
     except Exception as e:
         out['err'] = 'import sp_flow: %s' % str(e)[:80]
         return out
+    # 代理做 TLS 中间人时（免费 socks5 里很常见，回 success 那种假代理），
+    # safeLogin 走 requests 默认 verify=True → CERTIFICATE_VERIFY_FAILED，
+    # 被 sn_login 包成「safeLogin 连续 3 次被服务端断开」。
+    # 注册那一步（LysClient）已经 verify=False 了，safeLogin 也得关，否则
+    # 现象是「注册成功、建角永远失败、整台机器一个都出不来」。
+    try:
+        import sn_login as _sn
+        if not getattr(_sn, '_sp_verify_patched', False):
+            _orig_client = _sn._client
+            def _client_loose(udid=None, proxy=None):
+                c = _orig_client(udid=udid, proxy=proxy)
+                if proxy:
+                    try:
+                        c.session.verify = False
+                    except Exception:
+                        pass
+                return c
+            _sn._client = _client_loose
+            _sn._sp_verify_patched = True
+    except Exception:
+        pass
     t0 = time.time()
     first = (rec.get('proxy') or None)
     try:
