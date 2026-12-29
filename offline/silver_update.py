@@ -52,9 +52,10 @@ MIRRORS = [
 ]
 
 # 推送时注册机源码目录（本机发布用；拉取端不用）
+# 12-29 用户：以后就以「SilverOffline\注册机」为唯一源（他直接改的是这份），
+# 不再用旁边的 SilverRegister（会出现两份不一致、推出去的是旧版）。
 REG_DIR_NAME = "注册机"
-REG_SRC = os.environ.get("SILVER_REG_SRC") or os.path.join(
-    os.path.dirname(HERE), "SilverRegister")
+REG_SRC = os.environ.get("SILVER_REG_SRC") or os.path.join(HERE, "注册机")
 
 # 顺序有意义：silver_update.py 先更新，老版本更新器拉完这一轮之后的下一轮就用新逻辑
 ROOT_FILES = [
@@ -188,7 +189,7 @@ def _local_path(key):
 
 
 def _source_path(key):
-    """推送时读源码：根文件读本目录，注册机读 SilverRegister，web 读 web/。"""
+    """推送时读源码：根文件读本目录，注册机读 注册机/，web 读 web/。"""
     if "/" not in key:
         return os.path.join(HERE, key)
     d, name = key.split("/", 1)
