@@ -282,9 +282,8 @@ class RegisterThread(QtCore.QThread):
                                 done_n, total, rec.get('mail') or '-', st, _why,
                                 rec.get('proxy') or '直连'))
                             if st == 'no_proxy':
-                                # 出口全到建角配额上限了：停手，别直连烧本机 IP
-                                self._stop = True
-                                self.sig_log.emit('出口配额全用完：停止。换一批新 IP 再开始。')
+                                # 不会停：提示一下，继续跑（下个任务还会再挑出口）
+                                self.sig_log.emit('出口全在冷却：继续重试（不停）')
                         self.sig_progress.emit(done_n, total)
                     fill()
             finally:

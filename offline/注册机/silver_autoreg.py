@@ -609,15 +609,12 @@ def pick_proxy(exclude=None):
     with _PROXY_LOCK:
         good = _alive_locked()
         if not good and _PROXY_LIST:
-            # 只在「没到配额上限」的出口里挑冷却最早结束的；到上限的一律不算
-            pool = [p for p in _PROXY_LIST
-                    if (not exclude or p not in exclude)
-                    and _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
+            # 池里都在冷却：取冷却最早结束的（宁可复用，也不停）
+            pool = [p for p in _PROXY_LIST if (not exclude or p not in exclude)]
             if pool:
                 return min(pool, key=lambda p: _PROXY_BAD.get(p, 0))
     if exclude:
         good = [p for p in good if p not in exclude]
-    good = [p for p in good if _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
     if not good:
         return None
     return random.choice(good)
@@ -672,9 +669,8 @@ def bump_proxy_used(p, n=1):
         return
     with _PROXY_LOCK:
         _PROXY_USED[p] = _PROXY_USED.get(p, 0) + n
-        if _PROXY_USED[p] >= _PER_EXIT_QUOTA:
-            # 配额用完：从池子里摘掉（做成很长冷却 = 本进程内不再用）
-            _PROXY_BAD[p] = time.time() + 10 ** 9
+        # 不计配额停机：出口建角到上限就返回 106，下一轮仍然会试它（配额按时间恢复），
+        # 用户要的是「一直跑、不中途停」，宁可反复试错。
         _save_quota()
 
 
@@ -712,9 +708,8 @@ def _candidate_proxies(first=None, n=6):
         if len(out) >= n:
             break
     if not out and pool:
-        # 全在冷却：按冷却最早结束排序取前 n 个（已到建角配额上限的不算）
-        usable = [p for p in pool if _PROXY_USED.get(p, 0) < _PER_EXIT_QUOTA]
-        ordered = sorted(usable, key=lambda p: bad.get(p, 0))
+        # 全在冷却：按冷却最早结束排序取前 n 个
+        ordered = sorted(pool, key=lambda p: bad.get(p, 0))
         out = ordered[:n]
         if first and first in out:
             out.remove(first)
@@ -739,11 +734,6 @@ def register_one(mailbox, dry_run=False, proxy=None):
     mail_pw = ''
     # ---- 先选出口，再建邮箱：建邮箱用的那个出口，后面发码/注册也用它（1 IP 1 号）
     px = proxy if proxy is not None else pick_proxy()
-    if px is None and _PROXY_LIST and not _ALLOW_DIRECT_FALLBACK:
-        # 池子有出口但全都到建角配额上限（或全挂）→ 不直连，直接停，别烧本机宽带 IP
-        rec['status'] = 'no_proxy'
-        rec['detail'] = '出口全部用完（每出口 %d 个角），不再直连' % _PER_EXIT_QUOTA
-        return rec, None
     if mailbox.name == 'mailtm':
         if _accepts_proxy(mailbox.make):
             addr, mail_pw = mailbox.make(px)
@@ -766,7 +756,7 @@ def register_one(mailbox, dry_run=False, proxy=None):
     rec['password'] = game_pw
 
     # ---- 出口不可用就换下一个（最多试 12 个出口；都不行就直连兜底）
-    cands = _candidate_proxies(first=px, n=12) if px else [None]
+    cands = _candidate_proxies(first=px, n=3) if px else [None]   # 12→3：一个号最多试 3 条出口，别把界面拖死
     if not px:
         cands = [None] + _candidate_proxies(n=3)   # 直连失败也换出口兜底
     elif None not in cands and _ALLOW_DIRECT_FALLBACK:
@@ -896,7 +886,7 @@ def make_role(rec, wait=90):
         cands = _candidate_proxies(first=first, n=5)
     except Exception:
         cands = [first]
-    cands = [c for c in cands if c is not None][:4]
+    cands = [c for c in cands if c is not None][:2]
     if not cands:
         cands = [first] if first else [None]
     # 同一出口两种 scheme 各给一次机会：socks5h 失败自动退 socks5（反之亦然）。
@@ -913,7 +903,7 @@ def make_role(rec, wait=90):
             _with_scheme.append('socks5://' + c[len('socks5h://'):])
         elif c.startswith('socks5://'):
             _with_scheme.append('socks5h://' + c[len('socks5://'):])
-    cands = _with_scheme[:8]
+    cands = _with_scheme[:3]
     last_err = None
     for i, px in enumerate(cands):
         # 建角必须走和注册同一个出口（第一个候选就是注册出口）；换出口只是兜底。
