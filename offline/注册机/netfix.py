@@ -104,21 +104,30 @@ def _doh_query(host, timeout=4.0):
     """
     import json as _json
     import urllib.request as _ur
-    req = _ur.Request(
+    # 多个 DoH 端点轮着试：cloudflare-dns 在某些网络/时段会连不上（12-29 实测），
+    # dns.alidns.com 和 doh.pub 国内基本都通。
+    urls = [
         'https://cloudflare-dns.com/dns-query?name=%s&type=A' % host,
-        headers={'Accept': 'application/dns-json', 'User-Agent': 'silver-netfix/1.2'})
-    try:
-        with _ur.urlopen(req, timeout=timeout) as r:
-            j = _json.loads(r.read().decode('utf-8'))
-    except Exception:
-        return []
-    out = []
-    for a in (j.get('Answer') or []):
-        if a.get('type') == 1 and a.get('data'):
-            ip = str(a['data']).strip()
-            if ip and ip not in out:
-                out.append(ip)
-    return out
+        'https://dns.alidns.com/resolve?name=%s&type=A' % host,
+        'https://doh.pub/dns-query?name=%s&type=A' % host,
+    ]
+    for url in urls:
+        req = _ur.Request(url, headers={'Accept': 'application/dns-json',
+                                        'User-Agent': 'silver-netfix/1.2'})
+        try:
+            with _ur.urlopen(req, timeout=timeout) as r:
+                j = _json.loads(r.read().decode('utf-8'))
+        except Exception:
+            continue
+        out = []
+        for a in (j.get('Answer') or []):
+            if a.get('type') == 1 and a.get('data'):
+                ip = str(a['data']).strip()
+                if ip and ip not in out:
+                    out.append(ip)
+        if out:
+            return out
+    return []
 
 
 def _looks_like_ip(s):
