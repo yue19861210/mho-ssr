@@ -558,11 +558,13 @@ def load_proxies(path=None, quick_filter=True):
                     _ip, _port = parts[0], parts[1]
                     _u = parts[2] if len(parts) > 2 else ''
                     _p = parts[3] if len(parts) > 3 else ''
-                    out.append('socks5://%s:%s@%s:%s' % (_u, _p, _ip, _port) if (_u or _p)
-                               else 'socks5://%s:%s' % (_ip, _port))
+                    out.append('socks5h://%s:%s@%s:%s' % (_u, _p, _ip, _port) if (_u or _p)
+                               else 'socks5h://%s:%s' % (_ip, _port))
                 continue
             if '://' not in ln:
-                ln = 'socks5://' + ln
+                ln = 'socks5h://' + ln
+            elif ln.startswith('socks5://'):
+                ln = 'socks5h://' + ln[len('socks5://'):]
             out.append(ln)
     if quick_filter:
         out = quick_tcp_filter(out)

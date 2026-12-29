@@ -47,13 +47,13 @@ def parse_proxy_lines(text):
             # 空账号密码给 socks5://ip:port —— 写成 socks5://:@ip:port 有些
             # 库会解析成空 auth 反而握手失败（这批 12 条大多是空账号）。
             if user or pwd:
-                out.append('socks5://%s:%s@%s:%s' % (user, pwd, ip, port))
+                out.append('socks5h://%s:%s@%s:%s' % (user, pwd, ip, port))
             else:
-                out.append('socks5://%s:%s' % (ip, port))
+                out.append('socks5h://%s:%s' % (ip, port))
         elif '://' in ln:
-            out.append(ln)
+            out.append(ln.replace('socks5://', 'socks5h://', 1) if ln.startswith('socks5://') else ln)
         elif ':' in ln:
-            out.append('socks5://' + ln)
+            out.append('socks5h://' + ln)
     return out
 
 
