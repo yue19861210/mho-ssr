@@ -898,13 +898,17 @@ def make_role(rec, wait=90):
         cands = [first]
     cands = [c for c in cands if c is not None][:4]
     if not cands:
-        cands = [first]
+        cands = [first] if first else [None]
     # 同一出口两种 scheme 各给一次机会：socks5h 失败自动退 socks5（反之亦然）。
     # 有的机房/库只认其中一个（12-29：socks5 被本地 DNS 解析骗到假 IP，
     # 换 socks5h 才通；反过来也有节点只支持 socks5）。
+    # 注意：c 可能是 None（直连）——老代码在这里 startswith 会 AttributeError，
+    # 导致注册成功后一进 make_role 就抛异常（点了开始没反应 / 全部 exception）。
     _with_scheme = []
     for c in cands:
         _with_scheme.append(c)
+        if not isinstance(c, str):
+            continue
         if c.startswith('socks5h://'):
             _with_scheme.append('socks5://' + c[len('socks5h://'):])
         elif c.startswith('socks5://'):
