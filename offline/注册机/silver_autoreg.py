@@ -841,8 +841,16 @@ def register_one(mailbox, dry_run=False, proxy=None):
         rec['role_level'] = made.get('level')
         rec['role_err'] = made.get('err')
         if made.get('err'):
-            rec['status'] = 'gate_106' if '106' in made['err'] else 'role_fail'
-            rec['detail'] = made['err'][:200]
+            err = made['err']
+            if '106' in err:
+                rec['status'] = 'gate_106'
+            else:
+                # 注册已经成功（passport 有号、sdkUid 已拿到），只是建角这一步因为
+                # 出口/网络失败（如 safeLogin 被出口拒连）。号本身还能用 —— 当成功
+                # 写盘（3 段空壳行），由离线协议之后跑号时建角，不再当失败丢掉。
+                rec['status'] = 'ok'
+                rec['shell'] = True
+            rec['detail'] = err[:200]
         elif made.get('role'):
             # 这个出口的建角配额用掉 1 个（到 _PER_EXIT_QUOTA 自动踢出池子）
             bump_proxy_used(rec.get('proxy') or '')
