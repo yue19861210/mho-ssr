@@ -1122,6 +1122,14 @@ class MainWindow(QMainWindow):
             return
         keys = self._usable_failed_keys()
         # 失败页总数 / 有角色数（给用户一个明确交代：为什么是 0）
+        # 先清掉搜索框：带着搜索条件切到失败页时表格只显示匹配的几行，
+        # 选中的号大半不在表里 → 点了像是「没筛出来」。清空后再切页。
+        try:
+            if self.ed_search.text():
+                self.ed_search.setText('')
+            self._search = ''
+        except Exception:
+            pass
         n_fail = n_role = 0
         for k, st in self.store.all_states():
             if (st.get('bucket') or '') != 'failed':
@@ -1132,10 +1140,13 @@ class MainWindow(QMainWindow):
         self._set_filter('failed')
         if not keys:
             self.lb_hint.setText('失败页没有可用号')
-            self.append_log(
-                '筛出可用号：0 个。失败页共 %d 个，其中「有角色ID」的只有 %d 个，'
-                '而且都是封号/账号不存在（不可用）；其余 %d 个是没创过角的空壳。'
-                % (n_fail, n_role, n_fail - n_role))
+            if n_fail == 0:
+                self.append_log('筛出可用号：0 个。失败页现在是空的（0 条），没有可筛的号。')
+            else:
+                self.append_log(
+                    '筛出可用号：0 个。失败页共 %d 个，其中「有角色ID/平台UID」的只有 %d 个，'
+                    '且都是封号/账号不存在（不可用）；其余 %d 个是没创过角的空壳。'
+                    % (n_fail, n_role, n_fail - n_role))
             return
         rows = []
         for k in keys:

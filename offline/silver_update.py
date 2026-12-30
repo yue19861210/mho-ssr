@@ -289,18 +289,90 @@ def _load_token():
     return repo, tok
 
 
+def _to_socks5h(line):
+    """把 ip|port|user|pass 或 socks5://... 统一成 socks5h://（远端 DNS）。"""
+    ln = (line or "").strip()
+    if not ln or ln.startswith("#"):
+        return ""
+    if "|" in ln:
+        parts = [x.strip() for x in ln.split("|")]
+        if len(parts) < 2:
+            return ""
+        ip, port = parts[0], parts[1]
+        u = parts[2] if len(parts) > 2 else ""
+        pw = parts[3] if len(parts) > 3 else ""
+        if u or pw:
+            return "socks5h://%s:%s@%s:%s" % (u, pw, ip, port)
+        return "socks5h://%s:%s" % (ip, port)
+    if ln.startswith("socks5://"):
+        return "socks5h://" + ln[len("socks5://"):]
+    if ln.startswith("socks5h://"):
+        return ln
+    if "://" in ln:
+        return ""                      # http 之类：这套工具只认 socks5
+    return "socks5h://" + ln
+
+
+def _push_proxies():
+    """推送用的代理候选（直连不通时按顺序试）。
+
+    本机 DNS 抽风时 api.github.com 解析不了（12-29 实测 getaddrinfo 反复失败），
+    所以允许用环境变量 SILVER_PUSH_PROXY 或 proxies.txt 里的出口顶上。
+    """
+    out = []
+    env = os.environ.get("SILVER_PUSH_PROXY", "").strip()
+    if env:
+        out.append(env)
+    for extra in (os.path.join(HERE, "proxies.txt"),
+                  os.path.join(HERE, "注册机", "proxies.txt")):
+        try:
+            for ln in open(extra, encoding="utf-8-sig"):
+                u = _to_socks5h(ln)
+                if u and u not in out:
+                    out.append(u)
+        except Exception:
+            pass
+    return out
+
+
 def _api(method, path, token, payload=None):
     url = "https://api.github.com" + path
     data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={
+    headers = {
         "Authorization": "Bearer " + token,
         "User-Agent": "silver-update/1.1",
         "Accept": "application/vnd.github+json",
         "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(req, timeout=60) as r:
-        txt = r.read().decode("utf-8")
-    return json.loads(txt) if txt else {}
+    }
+    # 指定了 SILVER_PUSH_PROXY 就直接走它（省掉每次 6 秒的直连失败等待）
+    if not os.environ.get("SILVER_PUSH_PROXY"):
+        # 直连优先
+        try:
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                txt = r.read().decode("utf-8")
+            return json.loads(txt) if txt else {}
+        except Exception:
+            if not _push_proxies():
+                raise
+    # 直连不通（或指定了代理）→ 逐个出口试（requests + socks5h）
+    import requests as _rq
+    import urllib3 as _u3
+    _u3.disable_warnings()
+    last = None
+    for px in _push_proxies():
+        for attempt in range(2):
+            try:
+                r = _rq.request(method, url, data=data, headers=headers, timeout=60,
+                               proxies={"http": px, "https": px}, verify=False)
+                if r.status_code >= 400:
+                    last = RuntimeError("GitHub API %s %s: %s"
+                                        % (r.status_code, path, r.text[:200]))
+                    break
+                return r.json() if r.text else {}
+            except Exception as e:
+                last = e
+    raise last if last else RuntimeError("GitHub API 不通")
 
 
 def push(verbose=True):
