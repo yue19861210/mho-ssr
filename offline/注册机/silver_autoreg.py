@@ -553,10 +553,11 @@ def quick_tcp_filter(proxies, timeout=1.2, workers=200):
     return alive
 
 
-def load_proxies(path=None, quick_filter=True):
+def load_proxies(path=None, quick_filter=False):
     """读代理文件（每行一条，可写 socks5://ip:port 或 ip:port）。
     不传路径时取同目录 proxies.txt。
-    quick_filter=True 时先做一次 TCP 秒连，把端口死的先剔掉。"""
+    quick_filter=True 时才做 TCP 秒连预筛；默认 False —— 端口暂时不通的也保留，
+    让注册流程自己去试，失败会自然进 60 秒冷却、轮到别的出口。"""
     global _PROXY_LIST
     if not path:
         path = os.path.join(HERE, 'proxies.txt')

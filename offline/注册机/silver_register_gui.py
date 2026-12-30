@@ -199,21 +199,11 @@ class RegisterThread(QtCore.QThread):
 
         ok = fail = 0
         mb = self.mailbox or AR.TempMailPlus()
-        # 秒连过滤放到线程里做（不挡 UI）。点开始后界面立刻有反馈。
-        try:
-            _pool = list(AR._PROXY_LIST or [])
-            if _pool:
-                self.sig_log.emit('出口秒连过滤中（%d 条）…' % len(_pool))
-                _alive = AR.quick_tcp_filter(_pool, timeout=1.2, workers=200)
-                if len(_alive) < len(_pool):
-                    self.sig_log.emit('出口秒连过滤：%d → %d（端口死的先跳过）' % (len(_pool), len(_alive)))
-                if not _alive:
-                    _alive = _pool
-                    self.sig_log.emit('秒连全部超时：保留 %d 条原样（可能是网络抖）' % len(_alive))
-                AR._PROXY_LIST = _alive
-                AR._PROXY_BAD = {}
-        except Exception as _e:
-            self.sig_log.emit('秒连过滤异常（忽略，直接用全部出口）: %s' % str(_e)[:80])
+        # 不做秒连预筛：端口暂时连不上的也留着，让注册流程自己去试
+        #（死端口会在失败后进 60 秒冷却，自动轮到别的出口）。
+        # 以前这里先跑 quick_tcp_filter，会把「现在不通但待会能通」的整批清掉。
+        _pool = list(AR._PROXY_LIST or [])
+        self.sig_log.emit('出口池载入 %d 条（不做预筛，全部参与轮试）' % len(_pool))
 
         def work(_):
             px = AR.pick_proxy()
@@ -541,18 +531,11 @@ class RegisterWindow(QWidget):
                     f.write('\n'.join(raw) + '\n')
             except Exception:
                 pass
-            # 秒连过滤：端口都不通的先剔掉（不逐个验证协议，几秒出结果）
-            self.append_log('代理文件 %d 条，正在秒连过滤…' % len(raw))
-            alive = AR.quick_tcp_filter(raw, timeout=1.2, workers=200)
-            if raw and not alive:
-                # 秒连全灭：多半是网络抖（DNS/路由）而不是代理真死。
-                # 保留全部条目，别让「代理 0 个」把这一轮直接废掉。
-                alive = list(raw)
-                self.append_log('秒连全部超时：保留 %d 条原样（可能是网络抖，跑起来再淘汰）' % len(alive))
-            self.ed_proxy.setPlainText('\n'.join(alive))
+            # 不做秒连预筛：端口暂时连不上的也留着（可能待会就活），全部参与轮试
+            self.ed_proxy.setPlainText('\n'.join(raw))
             _good, _bad = parse_proxy_lines_ex(text)
-            self.append_log('载入代理文件: %s（%d 条 → 端口存活 %d%s）' % (
-                path, len(raw), len(alive),
+            self.append_log('载入代理文件: %s（%d 条%s）' % (
+                path, len(raw),
                 '，%d 行格式认不出已跳过：%s' % (len(_bad), _bad[:2]) if _bad else ''))
         except Exception as e:
             QMessageBox.warning(self, '提示', '读取失败: %s' % e)
@@ -594,9 +577,10 @@ class RegisterWindow(QWidget):
             mailbox = AR.build_mailbox('selfhost', url, dom, selfhost_token=tok,
                                        count_hint=self.sp_count.value())
 
-        # 点开始：立刻把池子放上去、立刻起线程（秒连过滤挪到线程里做）。
-        # 以前这里在 UI 线程上跑 quick_tcp_filter（每条最多 1.2s），代理多的时候
-        # 点下去十几秒没任何动静 —— 看起来就是「点了开始没反应」。
+        # 点开始：立刻把池子放上去、立刻起线程。
+        # 不做任何秒连/端口预筛：端口暂时连不上的也留着，让注册流程自己试
+        #（以前在 UI 线程上跑 quick_tcp_filter，代理多的时候点下去十几秒没动静，
+        #  而且会把「现在不通但待会能通」的整批提前清掉）。
         raw_pool = parse_proxy_lines(self.ed_proxy.toPlainText())
         AR._PROXY_LIST = list(raw_pool)
         AR._PROXY_BAD = {}
