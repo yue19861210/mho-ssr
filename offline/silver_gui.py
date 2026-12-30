@@ -831,10 +831,10 @@ class MainWindow(QMainWindow):
         self.btn_usable.setFixedHeight(24)
         self.btn_usable.setFont(QtGui.QFont('Microsoft YaHei', 9))
         self.btn_usable.setToolTip(
-            '在「失败账号」页里找出其实还能用的号并选中：\n'
-            '· 注册成功过的号（有角色ID、平台UID 或 密码）\n'
+            '在「失败账号」页里找出「建了角但还没跑过」的号并选中：\n'
+            '· 有角色ID 或 平台UID（真的建过角，不是空壳）\n'
+            '· 没跑过：等级、完成时间都还是空的\n'
             '· 失败原因不是终态（不是封号1063 / 账号不存在40 / 密码错45）\n'
-            '这类号多半是网络抖动、106 网关拒登、手动停止被推进失败页的，\n'
             '选中后 右键 → 转移至 → 待用账号 就能重跑。')
         self.btn_usable.clicked.connect(self.on_pick_usable_failed)
         sb.addWidget(self.btn_usable)
@@ -1086,20 +1086,17 @@ class MainWindow(QMainWindow):
             b.setChecked(k == key)
         self.refresh_table()
 
-    # ---------------------------------------------- 失败页筛出「还可用」的号
-    # 用户 2026-12-29：失败账号里有已经注册成功、创过角的号（网络抖动 / 106 /
-    # 手动停止被推进失败页），想一键挑出来转回待用重跑。
-    # 判定「可用」= 失败原因不是终态（不是封号 1063 / 账号不存在 40 / 密码错 45），
-    # 且这条号是真的注册成功的（有角色ID/平台UID，或有密码 —— 注册机写过密码）。
-    # 12-30：原来只认「有角色ID/平台UID」，结果失败页里 16 万条
-    # 「注册成功、建角那步 106/超时」的空壳全被排除 → 筛出来一直是 0。
-    # 空壳号是有护照的号（注册机 out/registered.txt 里有），转回待用跑号时会
-    # 自己建角，所以也算可用。
+    # ---------------------------------------------- 失败页筛出「没跑过的号」
+    # 用户 12-30：空壳（注册了没建角）白跑没用，不要了。他真正想从失败页
+    # 捞出来的是「建了角、但还没在离线协议里跑过」的号 —— 这些是有效资产。
+    # 判定「可用」= 有角色ID/平台UID（真建过角，不是空壳）
+    #   且 没跑过（level 空 或 None、time 空）
+    #   且 失败原因不是终态（不是封号 1063 / 账号不存在 40 / 密码错 45）
     _USABLE_TERMINAL = ('BANNED', '1063', 'ACCOUNT_NOT_EXIST', 'code=40',
                         '账号不存在', 'code=45', '账号或密码错误', '密码错误')
 
     def _usable_failed_keys(self):
-        """返回失败桶里「还可用」的账号 key 列表（不依赖 Qt，方便自测）。"""
+        """返回失败桶里「建了角、没跑过、又能用」的账号 key 列表（不依赖 Qt）。"""
         out = []
         try:
             items = list(self.store.all_states())
@@ -1109,9 +1106,14 @@ class MainWindow(QMainWindow):
             try:
                 if (st.get('bucket') or '') != 'failed':
                     continue
+                # 必须是真建过角的号（有空壳排除：sdkUid 或 roleId 至少一个）
                 if not ((st.get('roleId') or '').strip()
-                        or (st.get('sdkUid') or '').strip()
-                        or (st.get('password') or '').strip()):
+                        or (st.get('sdkUid') or '').strip()):
+                    continue
+                # 没跑过：等级、完成时间都还空着
+                lv = str(st.get('level') or '').strip().lower()
+                tm = str(st.get('time') or '').strip()
+                if not (lv in ('', 'none') and not tm):
                     continue
                 le = str(st.get('last_error') or '')
                 if any(m in le for m in self._USABLE_TERMINAL):
@@ -1145,15 +1147,17 @@ class MainWindow(QMainWindow):
             self._search = ''
         except Exception:
             pass
-        n_fail = n_role = n_shell = 0
+        n_fail = n_role = n_norun = 0
         for k, st in self.store.all_states():
             if (st.get('bucket') or '') != 'failed':
                 continue
             n_fail += 1
             if (st.get('roleId') or '').strip() or (st.get('sdkUid') or '').strip():
                 n_role += 1
-            elif (st.get('password') or '').strip():
-                n_shell += 1
+                lv = str(st.get('level') or '').strip().lower()
+                tm = str(st.get('time') or '').strip()
+                if lv in ('', 'none') and not tm:
+                    n_norun += 1
         self._set_filter('failed')
         if not keys:
             self.lb_hint.setText('失败页没有可用号')
@@ -1161,8 +1165,9 @@ class MainWindow(QMainWindow):
                 self.append_log('筛出可用号：0 个。失败页现在是空的（0 条），没有可筛的号。')
             else:
                 self.append_log(
-                    '筛出可用号：0 个。失败页共 %d 个，里面没有「非封号且注册过」的号。'
-                    % n_fail)
+                    '筛出可用号：0 个。失败页共 %d 个，其中真建过角的 %d 个'
+                    '（没跑过的 %d 个）—— 都不是「有角色+没跑过+非封号」。'
+                    % (n_fail, n_role, n_norun))
             return
         rows = []
         for k in keys:
@@ -1196,10 +1201,9 @@ class MainWindow(QMainWindow):
             self.append_log('筛出可用号（选中）失败: %s' % e)
         self.lb_hint.setText('可用 %d' % len(keys))
         self.append_log(
-            '筛出可用号：%d 个（已注册过、失败原因不是封号/账号不存在）。'
-            '其中带角色ID %d 个、注册成功但没建角的空壳 %d 个。'
+            '筛出可用号：%d 个（有角色ID/平台UID、没跑过、失败原因不是封号/账号不存在）。'
             '已选中 → 右键「转移至 → 待用账号」即可重跑'
-            '（失败页共 %d 个）' % (len(keys), n_role, n_shell, n_fail))
+            '（失败页共 %d 个，其中真建过角的 %d 个）' % (len(keys), n_fail, n_role))
 
     def _on_search_changed(self, text):
         # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。
