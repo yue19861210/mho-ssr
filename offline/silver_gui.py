@@ -831,10 +831,9 @@ class MainWindow(QMainWindow):
         self.btn_usable.setFixedHeight(24)
         self.btn_usable.setFont(QtGui.QFont('Microsoft YaHei', 9))
         self.btn_usable.setToolTip(
-            '在「失败账号」页里找出「建了角但还没跑过」的号并选中：\n'
-            '· 有角色ID 或 平台UID（真的建过角，不是空壳）\n'
-            '· 没跑过：等级、完成时间都还是空的\n'
-            '· 失败原因不是终态（不是封号1063 / 账号不存在40 / 密码错45）\n'
+            '在「失败账号」页把还能重跑的号选中（非封号1063 / 非账号不存在40 / 非密码错45，且有游戏密码）。\n'
+            '2026-12-31 实测：failed 里 8198 条网关106/超时 的号和 19361 条 last_error 空的号\n'
+            '都能 safeLogin + 进网关（等级1），只有 26 条 code=40 才是真死号。\n'
             '选中后 右键 → 转移至 → 待用账号 就能重跑。')
         self.btn_usable.clicked.connect(self.on_pick_usable_failed)
         sb.addWidget(self.btn_usable)
@@ -1093,10 +1092,18 @@ class MainWindow(QMainWindow):
     #   且 没跑过（level 空 或 None、time 空）
     #   且 失败原因不是终态（不是封号 1063 / 账号不存在 40 / 密码错 45）
     _USABLE_TERMINAL = ('BANNED', '1063', 'ACCOUNT_NOT_EXIST', 'code=40',
-                        '账号不存在', 'code=45', '账号或密码错误', '密码错误')
+                        '账号不存在', 'code=45', '账号或密码错误', '密码错误',
+                        'PASSPORT_APP_ACCOUNT_BANNED')
 
     def _usable_failed_keys(self):
-        """返回失败桶里「建了角、没跑过、又能用」的账号 key 列表（不依赖 Qt）。"""
+        """返回失败桶里「还能重跑」的账号 key 列表（不依赖 Qt）。
+
+        2026-12-31 实测（安全登录 + 网关登录 + 10015 读等级）：
+          * failed 里 8198 条 last_error=网关106/超时 的号 → safeLogin OK、进网关 OK、等级=1；
+          * failed 里 19361 条 last_error 空的「空壳」→ 同样是 safeLogin OK、进网关 OK、等级=1；
+          * 只有 26 条 code=40 账号不存在 的号是真死号（safeLogin 拒）。
+        所以「可用」= 不在终态错误里、且有游戏密码可以尝试登录；不再要求 sdkUid/roleId。
+        """
         out = []
         try:
             items = list(self.store.all_states())
@@ -1106,34 +1113,30 @@ class MainWindow(QMainWindow):
             try:
                 if (st.get('bucket') or '') != 'failed':
                     continue
-                # 必须是真建过角的号（有空壳排除：sdkUid 或 roleId 至少一个）
-                if not ((st.get('roleId') or '').strip()
-                        or (st.get('sdkUid') or '').strip()):
-                    continue
-                # 没跑过：等级、完成时间都还空着
-                lv = str(st.get('level') or '').strip().lower()
-                tm = str(st.get('time') or '').strip()
-                if not (lv in ('', 'none') and not tm):
-                    continue
                 le = str(st.get('last_error') or '')
                 if any(m in le for m in self._USABLE_TERMINAL):
                     continue
+                pw = str(st.get('password') or '').strip()
+                if not pw:
+                    continue
+                sdk = str(st.get('sdkUid') or '').strip()
+                role = str(st.get('roleId') or '').strip()
+                # 跑完过的号（有等级和时间）不进待重跑池
+                if sdk or role:
+                    lv = str(st.get('level') or '').strip().lower()
+                    tm = str(st.get('time') or '').strip()
+                    if not (lv in ('', 'none') and not tm):
+                        continue
                 out.append(k)
             except Exception:
                 continue
         return out
 
     def on_pick_usable_failed(self):
-        """按钮「筛出可用号」：切到失败页并选中所有还可用的号。"""
+        """按钮「筛出可用号」：切到失败页并选中所有还能重跑的号。"""
         if not self.store:
             return
         keys = self._usable_failed_keys()
-        # 失败页总数 / 有角色数（给用户一个明确交代：为什么是 0）
-        # 先清掉搜索框：带着搜索条件切到失败页时表格只显示匹配的几行，
-        # 选中的号大半不在表里 → 点了像是「没筛出来」。清空后再切页。
-        # 注意：setText('') 会触发 textChanged → 250ms 后 _do_search → refresh_table，
-        # 那一刷会把 lb_hint 清掉、还可能按「过半就全选」把整页都选上。
-        # 所以清空时屏蔽信号并停掉防抖定时器。
         try:
             tb = getattr(self, '_search_timer', None)
             if tb is not None:
@@ -1166,7 +1169,7 @@ class MainWindow(QMainWindow):
             else:
                 self.append_log(
                     '筛出可用号：0 个。失败页共 %d 个，其中真建过角的 %d 个'
-                    '（没跑过的 %d 个）—— 都不是「有角色+没跑过+非封号」。'
+                    '且没跑过的 %d 个（条件是：有角色+没跑过+不是封号/账号不存在）。'
                     % (n_fail, n_role, n_norun))
             return
         rows = []
@@ -1177,9 +1180,6 @@ class MainWindow(QMainWindow):
         try:
             if rows:
                 sm = self.table.selectionModel()
-                # 全部行都命中 → selectAll()（O(1)）。
-                # 其余按「连续行段」合并成范围再 select：15 万行逐行 construct
-                # QItemSelection 要几秒~几十秒（笔记本实测 3.6s 卡顿），合并区间后 0.1s。
                 if len(rows) >= self.model.rowCount():
                     self.table.selectAll()
                 else:
@@ -1201,9 +1201,10 @@ class MainWindow(QMainWindow):
             self.append_log('筛出可用号（选中）失败: %s' % e)
         self.lb_hint.setText('可用 %d' % len(keys))
         self.append_log(
-            '筛出可用号：%d 个（有角色ID/平台UID、没跑过、失败原因不是封号/账号不存在）。'
-            '已选中 → 右键「转移至 → 待用账号」即可重跑'
-            '（失败页共 %d 个，其中真建过角的 %d 个）' % (len(keys), n_fail, n_role))
+            '筛出可用号：%d 个（非封号/非账号不存在、有游戏密码可重跑）。'
+            '选中后 → 右键「转移至 → 待用账号」即可重跑。'
+            '（失败页共 %d 个，状态里带角色ID的 %d 个）'
+            % (len(keys), n_fail, n_role))
 
     def _on_search_changed(self, text):
         # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。
