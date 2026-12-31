@@ -831,10 +831,11 @@ class MainWindow(QMainWindow):
         self.btn_usable.setFixedHeight(24)
         self.btn_usable.setFont(QtGui.QFont('Microsoft YaHei', 9))
         self.btn_usable.setToolTip(
-            '在「失败账号」页里找出「建了角但还没跑过」的号并选中：\n'
-            '· 有角色ID 或 平台UID（真的建过角，不是空壳）\n'
-            '· 没跑过：等级、完成时间都还是空的\n'
-            '· 失败原因不是终态（不是封号1063 / 账号不存在40 / 密码错45）\n'
+            '在「失败账号」页里找出「异常转失败」的号并选中：\n'
+            '· 近 3 天 app.log 里出现过进展行（建角完成/主线/抽卡/进入世界/签到…）\n'
+            '  但现在在失败页的号 —— 跑得动却被异常推进失败页；\n'
+            '· 有角色ID 或 平台UID + 没跑过（等级、完成时间空）；\n'
+            '· 失败原因不是终态（封号1063 / 账号不存在40 / 密码错45 都排掉）\n'
             '选中后 右键 → 转移至 → 待用账号 就能重跑。')
         self.btn_usable.clicked.connect(self.on_pick_usable_failed)
         sb.addWidget(self.btn_usable)
@@ -1086,39 +1087,116 @@ class MainWindow(QMainWindow):
             b.setChecked(k == key)
         self.refresh_table()
 
-    # ---------------------------------------------- 失败页筛出「没跑过的号」
-    # 用户 12-30：空壳（注册了没建角）白跑没用，不要了。他真正想从失败页
-    # 捞出来的是「建了角、但还没在离线协议里跑过」的号 —— 这些是有效资产。
-    # 判定「可用」= 有角色ID/平台UID（真建过角，不是空壳）
-    #   且 没跑过（level 空 或 None、time 空）
-    #   且 失败原因不是终态（不是封号 1063 / 账号不存在 40 / 密码错 45）
+    # ---------------------------------------------- 失败页筛出「异常转失败的号」
+    # 用户 12-31：不要按字段猜，直接看日志 —— 近 3 天 app.log 里出现过
+    # 「建角完成 / 主线 / 抽卡 / 进入世界 / 签到 / 邮件 / 兑换码 / 成就 / 教程任务 /
+    # 读取槽位」这些进展行的号，说明它当时跑得动；现在却在失败页里 →
+    # 就是被异常推进失败页的（网络抖动、106、手动停等），捞出来重跑。
+    # 另外加上「有角色 + 没跑过 + 非终态」的号（001 那种建角完还没跑就被停的）。
     _USABLE_TERMINAL = ('BANNED', '1063', 'ACCOUNT_NOT_EXIST', 'code=40',
                         '账号不存在', 'code=45', '账号或密码错误', '密码错误')
+    # 日志「进展行」标记（子串，命中一个就算这个号跑过）
+    _LOG_PROGRESS_MARKS = ('建角完成:', ': 主线:', ': 抽卡:', '进入世界',
+                           ': 签到:', ': 邮件:', ': 兑换码:', ': 成就:',
+                           ': 教程任务:', '读取槽位:')
+
+    # 日志「进展行」标记（字节级，快）：命中一个就算这个号跑过
+    _LOG_PROGRESS_RE = None
+
+    def _log_progress_keys(self, days=3):
+        """扫 app.log 近 days 天，返回「日志里出现过进展行」的账号集合。
+
+        日志只有 HH:MM:SS 没有日期：从尾部往前找时间戳往回跳（>12h）算跨天，
+        跳满 days 次就停（那段就是近 days 天的行）。按字节处理 + 一次正则扫，
+        220MB 约 2 秒。
+        """
+        out = set()
+        p = os.path.join(HERE, 'log', 'app.log')
+        try:
+            size = os.path.getsize(p)
+        except Exception:
+            return out
+        max_bytes = 220 * 1024 * 1024
+        try:
+            with open(p, 'rb') as f:
+                if size > max_bytes:
+                    f.seek(size - max_bytes)
+                    f.readline()
+                data = f.read()
+        except Exception:
+            return out
+        lines = data.split(b'\n')
+        start = 0
+        wraps = 0
+        prev_sec = None
+        for i in range(len(lines) - 1, -1, -1):
+            ln = lines[i]
+            if len(ln) > 9 and ln[0] == 91 and ln[3] == 58 and ln[6] == 58:
+                try:
+                    sec = ((ln[1] - 48) * 10 + (ln[2] - 48)) * 3600 \
+                        + ((ln[4] - 48) * 10 + (ln[5] - 48)) * 60 \
+                        + ((ln[7] - 48) * 10 + (ln[8] - 48))
+                except Exception:
+                    continue
+                if prev_sec is not None and sec - prev_sec > 12 * 3600:
+                    wraps += 1
+                    if wraps >= days:
+                        start = i + 1
+                        break
+                prev_sec = sec
+        try:
+            if self._LOG_PROGRESS_RE is None:
+                marks = [x.encode('utf-8') for x in
+                         ('主线:', '抽卡:', '进入世界', '签到:', '邮件:',
+                          '兑换码:', '成就:', '教程任务:', '建角完成',
+                          '读取槽位:')]
+                pat_b = (rb'\] \[worker_\d+\] ([^\s:]+@[^\s:]+): (?:'
+                         + b'|'.join(re.escape(x) for x in marks) + rb')')
+                self.__class__._LOG_PROGRESS_RE = re.compile(pat_b)
+            pat = self._LOG_PROGRESS_RE
+            body = b'\n'.join(lines[start:])
+            for m in pat.finditer(body):
+                try:
+                    out.add(m.group(1).decode('utf-8', 'replace'))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return out
 
     def _usable_failed_keys(self):
-        """返回失败桶里「建了角、没跑过、又能用」的账号 key 列表（不依赖 Qt）。"""
+        """失败桶里「异常转失败」的号：
+        ① 近 3 天日志里有进展行（跑过/建过角）但现在在失败页；或
+        ② 有角色/平台UID + 没跑过（level、time 空）+ 失败原因非终态。
+        两者的失败原因都不能是终态（封号 1063 / 账号不存在 40 / 密码错 45）。
+        """
         out = []
         try:
             items = list(self.store.all_states())
         except Exception:
             return out
+        try:
+            logged = self._log_progress_keys(3)
+        except Exception:
+            logged = set()
+        try:
+            self._last_logprog = logged
+        except Exception:
+            pass
         for k, st in items:
             try:
                 if (st.get('bucket') or '') != 'failed':
                     continue
-                # 必须是真建过角的号（有空壳排除：sdkUid 或 roleId 至少一个）
-                if not ((st.get('roleId') or '').strip()
-                        or (st.get('sdkUid') or '').strip()):
-                    continue
-                # 没跑过：等级、完成时间都还空着
-                lv = str(st.get('level') or '').strip().lower()
-                tm = str(st.get('time') or '').strip()
-                if not (lv in ('', 'none') and not tm):
-                    continue
                 le = str(st.get('last_error') or '')
                 if any(m in le for m in self._USABLE_TERMINAL):
                     continue
-                out.append(k)
+                has_role = bool((st.get('roleId') or '').strip()
+                                or (st.get('sdkUid') or '').strip())
+                lv = str(st.get('level') or '').strip().lower()
+                tm = str(st.get('time') or '').strip()
+                norun = has_role and lv in ('', 'none') and not tm
+                if k in logged or norun:
+                    out.append(k)
             except Exception:
                 continue
         return out
@@ -1147,17 +1225,21 @@ class MainWindow(QMainWindow):
             self._search = ''
         except Exception:
             pass
-        n_fail = n_role = n_norun = 0
+        n_fail = n_role = n_norun = n_log = 0
+        logged = getattr(self, '_last_logprog', set()) or set()
         for k, st in self.store.all_states():
             if (st.get('bucket') or '') != 'failed':
                 continue
             n_fail += 1
-            if (st.get('roleId') or '').strip() or (st.get('sdkUid') or '').strip():
+            has_role = bool((st.get('roleId') or '').strip() or (st.get('sdkUid') or '').strip())
+            if has_role:
                 n_role += 1
                 lv = str(st.get('level') or '').strip().lower()
                 tm = str(st.get('time') or '').strip()
                 if lv in ('', 'none') and not tm:
                     n_norun += 1
+            if k in logged:
+                n_log += 1
         self._set_filter('failed')
         if not keys:
             self.lb_hint.setText('失败页没有可用号')
@@ -1165,9 +1247,9 @@ class MainWindow(QMainWindow):
                 self.append_log('筛出可用号：0 个。失败页现在是空的（0 条），没有可筛的号。')
             else:
                 self.append_log(
-                    '筛出可用号：0 个。失败页共 %d 个，其中真建过角的 %d 个'
-                    '（没跑过的 %d 个）—— 都不是「有角色+没跑过+非封号」。'
-                    % (n_fail, n_role, n_norun))
+                    '筛出可用号：0 个。失败页共 %d 个（近3天日志里跑过的 %d 个、'
+                    '有角色没跑过的 %d 个）—— 都不是「异常转失败」的号。'
+                    % (n_fail, n_log, n_norun))
             return
         rows = []
         for k in keys:
@@ -1201,9 +1283,9 @@ class MainWindow(QMainWindow):
             self.append_log('筛出可用号（选中）失败: %s' % e)
         self.lb_hint.setText('可用 %d' % len(keys))
         self.append_log(
-            '筛出可用号：%d 个（有角色ID/平台UID、没跑过、失败原因不是封号/账号不存在）。'
-            '已选中 → 右键「转移至 → 待用账号」即可重跑'
-            '（失败页共 %d 个，其中真建过角的 %d 个）' % (len(keys), n_fail, n_role))
+            '筛出可用号：%d 个（近3天日志里跑过但现在在失败页 %d 个 + 有角色没跑过 %d 个，'
+            '已排掉封号/账号不存在）。已选中 → 右键「转移至 → 待用账号」即可重跑'
+            '（失败页共 %d 个）' % (len(keys), n_log, n_norun, n_fail))
 
     def _on_search_changed(self, text):
         # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。
