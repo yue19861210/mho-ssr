@@ -62,6 +62,7 @@ ROOT_FILES = [
     "silver_update.py",
     "sp_compat.py", "silver_gui.py", "rebind_lib.py", "lineparse.py",
     "fix_mainline_flag.py",
+    "filter_failed_accounts.py",
     "proxy_106.txt",
 ]
 REG_FILES = [

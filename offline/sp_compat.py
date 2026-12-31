@@ -1983,3 +1983,58 @@ def install_retry_guard():
 
 
 install()
+
+
+# ---------------------------------------------------------------- 12) 主线 10303 返回 1201 兼容
+# 2026-12 服务端对部分 confirm_story_event（如 eid=10010100，主线 idx=583）回 code=1201，
+# 老的 sp_flow.run_flow 判定 `if code not in (0,1202,1203): raise FlowError` 把它当致命错误，
+# 每个号跑到主线 200/436 就被踢回 pending。
+# 这里不改 core/sp_flow.pyc：import 时把 run_flow 字节码里的常量元组 (0,1202,1203)
+# 换成 (0,1201,1202,1203)，逻辑分支一行不动（1201 只放行，不写入 confirmed）。
+def _patch_run_flow_1201():
+    try:
+        fn = getattr(sp_flow, 'run_flow', None)
+        if fn is None:
+            return
+        code = getattr(fn, '__code__', None)
+        if code is None or getattr(fn, '_allow_1201', False):
+            return
+
+        def fix(c):
+            consts = []
+            hit = False
+            for k in c.co_consts:
+                if hasattr(k, 'co_consts'):
+                    consts.append(fix(k))
+                else:
+                    consts.append(k)
+            for i, k in enumerate(consts):
+                if isinstance(k, tuple) and len(k) == 3 and k == (0, 1202, 1203):
+                    consts[i] = (0, 1201, 1202, 1203)
+                    hit = True
+            return c.replace(co_consts=tuple(consts)) if hit else c
+
+        new_code = fix(code)
+        if new_code is not code:
+            import types as _types
+            new_fn = _types.FunctionType(new_code, fn.__globals__, fn.__name__,
+                                         fn.__defaults__, fn.__closure__)
+            new_fn.__kwdefaults__ = getattr(fn, '__kwdefaults__', None)
+            new_fn._allow_1201 = True
+            sp_flow.run_flow = new_fn
+            try:
+                if getattr(sp_runtime, 'run_flow', None) is fn:
+                    sp_runtime.run_flow = new_fn
+            except Exception:
+                pass
+            print('[sp_compat] run_flow: 10303 容忍 1201 已启用（主线 200/436 修复）', flush=True)
+        else:
+            fn._allow_1201 = True
+    except Exception as _e:
+        try:
+            print('[sp_compat] _patch_run_flow_1201 失败:', _e, flush=True)
+        except Exception:
+            pass
+
+
+_patch_run_flow_1201()

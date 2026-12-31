@@ -1,18 +1,18 @@
 {
- "ver": "20261231-130849",
+ "ver": "20261231-221907",
  "repo": "yue19861210/mho-ssr",
  "files": {
   "silver_update.py": {
-   "sha256": "702fd9afa1e9f77f1a4b228286345022c5c31537e934dd460b85015310921c8e",
-   "size": 17313
+   "sha256": "fd75fe2724c3ee945c184c62eb1e6555c3bf5223db123ab4a550bc362965d585",
+   "size": 17347
   },
   "sp_compat.py": {
-   "sha256": "a83db772dcb7599272cd48369b3df126dc72ad31c4e6ab9297ca10388a65cbf0",
-   "size": 78744
+   "sha256": "3f65f8f53e3f5f365bfa93ad396bb4eb4bfbb84869167ca9cab2caacb0c53eaa",
+   "size": 81074
   },
   "silver_gui.py": {
-   "sha256": "7cf8ed5b79606f35667ab21d0a08af1fe6de00194f616d609c2a0aa045760890",
-   "size": 117833
+   "sha256": "16faa831f9cf02b55a27cec6e55c99b09063e41442e3d53b27b8cab46619f648",
+   "size": 114215
   },
   "rebind_lib.py": {
    "sha256": "94e6057b92f2fb4d959e859acb42384057391f652fe27fda189ccd6d5f0f97d3",
@@ -25,6 +25,10 @@
   "fix_mainline_flag.py": {
    "sha256": "751baae64d27ef16ebb9fb80fd58f3d6d48f9f8e1e2c704f72c2fc8d20aae342",
    "size": 2559
+  },
+  "filter_failed_accounts.py": {
+   "sha256": "d97064241e599cde6fed1f70160ac800c64fbaeb0b42465ea6a5a867df0d6818",
+   "size": 6128
   },
   "proxy_106.txt": {
    "sha256": "9bd2fa088fab5ddbb37184b5808aef3389dbc60a383bf157b4d14e8f52ead1e4",
