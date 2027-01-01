@@ -831,12 +831,19 @@ class MainWindow(QMainWindow):
         self.btn_usable.setFixedHeight(24)
         self.btn_usable.setFont(QtGui.QFont('Microsoft YaHei', 9))
         self.btn_usable.setToolTip(
-            '在「失败账号」页把还能重跑的号选中（非封号1063 / 非账号不存在40 / 非密码错45，且有游戏密码）。\n'
-            '2026-12-31 实测：failed 里 8198 条网关106/超时 的号和 19361 条 last_error 空的号\n'
-            '都能 safeLogin + 进网关（等级1），只有 26 条 code=40 才是真死号。\n'
-            '选中后 右键 → 转移至 → 待用账号 就能重跑。')
+            '从「失败账号」里筛出还能重跑的号并选中（少量多次转待用）：\n'
+            '· 排除：封号 1063 / 账号不存在 40 / 密码错 45 · 空壳（无角色ID也无平台UID，且没失败原因）\n'
+            '· 只选前「数量」个（默认 50，0=全部）；选中后 右键 → 转移至 → 待用账号。')
         self.btn_usable.clicked.connect(self.on_pick_usable_failed)
         sb.addWidget(self.btn_usable)
+        sb.addWidget(QLabel('数量:'))
+        self.sp_pick_n = QSpinBox()
+        self.sp_pick_n.setRange(0, 99999)
+        self.sp_pick_n.setValue(50)
+        self.sp_pick_n.setFixedWidth(60)
+        self.sp_pick_n.setToolTip('每次「筛出可用号」只选前 N 个（0 = 全部符合条件的）；\n'
+                              '少量多次转待用，避免一次塞太多。')
+        sb.addWidget(self.sp_pick_n)
         self.lb_hint = QLabel('')
         self.lb_hint.setStyleSheet('color:#4a9;')
         sb.addWidget(self.lb_hint)
@@ -1096,13 +1103,12 @@ class MainWindow(QMainWindow):
                         'PASSPORT_APP_ACCOUNT_BANNED')
 
     def _usable_failed_keys(self):
-        """返回失败桶里「还能重跑」的账号 key 列表（不依赖 Qt）。
+        """失败桶里「少量可重跑」的号：非空壳、非封号、非账号不存在、不是密码错。
 
-        2026-12-31 实测（安全登录 + 网关登录 + 10015 读等级）：
-          * failed 里 8198 条 last_error=网关106/超时 的号 → safeLogin OK、进网关 OK、等级=1；
-          * failed 里 19361 条 last_error 空的「空壳」→ 同样是 safeLogin OK、进网关 OK、等级=1；
-          * 只有 26 条 code=40 账号不存在 的号是真死号（safeLogin 拒）。
-        所以「可用」= 不在终态错误里、且有游戏密码可以尝试登录；不再要求 sdkUid/roleId。
+        实测（12-31）失败桶 27585 条分三类：
+          8198  last_error=网关106/超时/socket closed → 真跑过、被网络打回，可重跑（要的就是这批）
+         19361  last_error 空、也无 sdkUid/roleId/level → 空壳，白跑没用（排除）
+            26  last_error=code=40 账号不存在 → 死号（排除）
         """
         out = []
         try:
@@ -1113,30 +1119,32 @@ class MainWindow(QMainWindow):
             try:
                 if (st.get('bucket') or '') != 'failed':
                     continue
-                le = str(st.get('last_error') or '')
-                if any(m in le for m in self._USABLE_TERMINAL):
+                le = str(st.get('last_error') or '').strip()
+                if le and any(m in le for m in self._USABLE_TERMINAL):
+                    continue          # 封号 / 账号不存在 / 密码错
+                has_data = any(str(st.get(x) or '').strip()
+                               for x in ('sdkUid', 'roleId', 'level'))
+                if not le and not has_data:
+                    continue          # 空壳：从没跑出过错误、也没有任何进度
+                if not str(st.get('password') or '').strip():
                     continue
-                pw = str(st.get('password') or '').strip()
-                if not pw:
-                    continue
-                sdk = str(st.get('sdkUid') or '').strip()
-                role = str(st.get('roleId') or '').strip()
-                # 跑完过的号（有等级和时间）不进待重跑池
-                if sdk or role:
-                    lv = str(st.get('level') or '').strip().lower()
-                    tm = str(st.get('time') or '').strip()
-                    if not (lv in ('', 'none') and not tm):
-                        continue
                 out.append(k)
             except Exception:
                 continue
         return out
 
     def on_pick_usable_failed(self):
-        """按钮「筛出可用号」：切到失败页并选中所有还能重跑的号。"""
+        """按钮「筛出可用号」：切失败页，按「数量」只选前 N 个还能重跑的号。"""
         if not self.store:
             return
         keys = self._usable_failed_keys()
+        try:
+            n_pick = int(self.sp_pick_n.value())
+        except Exception:
+            n_pick = 50
+        total_ok = len(keys)
+        if n_pick > 0:
+            keys = keys[:n_pick]
         try:
             tb = getattr(self, '_search_timer', None)
             if tb is not None:
@@ -1150,27 +1158,19 @@ class MainWindow(QMainWindow):
             self._search = ''
         except Exception:
             pass
-        n_fail = n_role = n_norun = 0
+        n_fail = 0
         for k, st in self.store.all_states():
-            if (st.get('bucket') or '') != 'failed':
-                continue
-            n_fail += 1
-            if (st.get('roleId') or '').strip() or (st.get('sdkUid') or '').strip():
-                n_role += 1
-                lv = str(st.get('level') or '').strip().lower()
-                tm = str(st.get('time') or '').strip()
-                if lv in ('', 'none') and not tm:
-                    n_norun += 1
+            if (st.get('bucket') or '') == 'failed':
+                n_fail += 1
         self._set_filter('failed')
         if not keys:
             self.lb_hint.setText('失败页没有可用号')
             if n_fail == 0:
-                self.append_log('筛出可用号：0 个。失败页现在是空的（0 条），没有可筛的号。')
+                self.append_log('筛出可用号：0 个。失败页现在是空的（0 条）。')
             else:
                 self.append_log(
-                    '筛出可用号：0 个。失败页共 %d 个，其中真建过角的 %d 个'
-                    '且没跑过的 %d 个（条件是：有角色+没跑过+不是封号/账号不存在）。'
-                    % (n_fail, n_role, n_norun))
+                    '筛出可用号：0 个。失败页共 %d 条，没有「非空壳+非封号+非账号不存在+有密码」的号。'
+                    % n_fail)
             return
         rows = []
         for k in keys:
@@ -1199,12 +1199,11 @@ class MainWindow(QMainWindow):
                 self.table.scrollTo(self.model.index(rows[0], 0))
         except Exception as e:
             self.append_log('筛出可用号（选中）失败: %s' % e)
-        self.lb_hint.setText('可用 %d' % len(keys))
+        self.lb_hint.setText('已选 %d / 符合 %d' % (len(keys), total_ok))
         self.append_log(
-            '筛出可用号：%d 个（非封号/非账号不存在、有游戏密码可重跑）。'
-            '选中后 → 右键「转移至 → 待用账号」即可重跑。'
-            '（失败页共 %d 个，状态里带角色ID的 %d 个）'
-            % (len(keys), n_fail, n_role))
+            '筛出可用号：选中 %d 个（符合条件共 %d 个，失败页 %d 条；已排除空壳/封号/密码错/账号不存在）。'
+            '右键 → 转移至 → 待用账号 即可重跑；转走后回到失败页再点一次会选下一批。'
+            % (len(keys), total_ok, n_fail))
 
     def _on_search_changed(self, text):
         # 防抖：每敲一个字都全库匹配 + 重建模型（1.7 万条），连着打字会卡。
